@@ -14,7 +14,7 @@ import type {
   SubmissionEntry,
   SubmissionType,
 } from '@/types';
-import { processFile, type EditorFile } from './files';
+import { optimizeVprBytes, processFile, type EditorFile } from './files';
 import { baseRepoReadme, emptyLocalArchive, spdxLicenseText, stableStringify } from '@/lib/utils';
 
 export type StepState = 'pending' | 'running' | 'done' | 'warning' | 'error';
@@ -298,8 +298,19 @@ async function fileChange(
   file: File,
   scheme: EditorFile['scheme'],
   password?: string,
+  vprOptimize?: boolean,
 ): Promise<FileChange> {
-  const processed = await processFile(file, scheme, password);
+  let upload = file;
+  if (vprOptimize) {
+    // vpr 内嵌音频优化（版权安全）：移除 Project/Audio/* 与音频轨后再走上传方案
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const optimized = await optimizeVprBytes(bytes);
+    if (optimized) {
+      // slice() 得到独立 ArrayBuffer（BlobPart 类型要求 ArrayBuffer 而非 ArrayBufferLike 视图）
+      upload = new File([optimized.bytes.slice().buffer as ArrayBuffer], file.name);
+    }
+  }
+  const processed = await processFile(upload, scheme, password);
   return { path, content: processed.content, encoding: processed.encoding };
 }
 
@@ -698,7 +709,7 @@ export async function publishSubmission(
         compressed: f.scheme === 'zip',
         encrypted: f.scheme === 'encrypt',
       });
-      changes.push(await fileChange(`${POSTS_DIR}/${slug}/${stored}`, f.file, f.scheme, f.password));
+      changes.push(await fileChange(`${POSTS_DIR}/${slug}/${stored}`, f.file, f.scheme, f.password, f.vprOptimize));
     }
     changes.push({
       path: `${POSTS_DIR}/${slug}/README.md`,
@@ -869,7 +880,7 @@ export async function updateSubmission(
       const stored = f.existing
         ? storedProjectFileName({ name: f.name, compressed: f.existing.compressed, encrypted: f.existing.encrypted })
         : storedProjectFileName({ name: f.name, compressed: f.scheme === 'zip', encrypted: f.scheme === 'encrypt' });
-      changes.push(await fileChange(`${POSTS_DIR}/${slug}/${stored}`, f.file!, f.scheme, f.password));
+      changes.push(await fileChange(`${POSTS_DIR}/${slug}/${stored}`, f.file!, f.scheme, f.password, f.vprOptimize));
     }
     changes.push({ path: `${POSTS_DIR}/${slug}/README.md`, content: readme, encoding: 'utf-8' });
     if (updatedEntry) {

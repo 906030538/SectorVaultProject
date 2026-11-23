@@ -12,6 +12,7 @@ import { loadReleases, loadSubmissionContent, parseAttrList, type ProjectFile } 
 import {
   defaultScheme,
   detectTextLike,
+  detectVpr,
   formatBytes,
   isOversize,
   newEditorFileId,
@@ -56,6 +57,10 @@ export interface EditorLabels {
   files: string;
   filesHint: string;
   fileTooLarge: string;
+  vprOptimize: string;
+  vprOptimizeHint: string;
+  vprOptimized: string;
+  vprUnsupported: string;
   scheme: string;
   schemeRaw: string;
   schemeFormat: string;
@@ -415,12 +420,45 @@ function renderFileRows(
 ): void {
   rows.textContent = '';
   for (const item of state.files) {
+    const showOptimized = Boolean(item.vprOptimize && item.vprInfo?.supported && item.vprInfo.optimizedSize != null);
+    const size = item.file ? formatBytes(showOptimized ? item.vprInfo!.optimizedSize! : item.file.size) : '';
     const row = el('div', 'flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 p-2 text-sm dark:border-slate-700');
-    const size = item.file ? formatBytes(item.file.size) : '';
     row.appendChild(el('span', 'font-medium', `${item.name}${size ? ` · ${size}` : ''}`));
     if (item.existing) row.appendChild(el('span', 'chip', labels.existing));
     if (item.file && isOversize(item.file)) {
       row.appendChild(el('span', 'text-xs text-amber-600', labels.fileTooLarge));
+    }
+    if (item.vprInfo && !item.vprInfo.supported) {
+      row.appendChild(el('span', 'text-xs text-slate-400', labels.vprUnsupported));
+    }
+    if (item.vprInfo?.supported) {
+      const wrap = el('div', 'flex basis-full flex-col gap-1 pl-1');
+      const check = el('input');
+      check.type = 'checkbox';
+      check.checked = item.vprOptimize ?? false;
+      check.setAttribute('data-role', 'vpr-optimize');
+      check.addEventListener('change', () => {
+        item.vprOptimize = check.checked;
+        renderFileRows(labels, state, rows);
+      });
+      const toggle = el('label', 'flex cursor-pointer items-center gap-2 font-medium');
+      toggle.appendChild(check);
+      toggle.appendChild(el('span', undefined, labels.vprOptimize));
+      wrap.appendChild(toggle);
+      wrap.appendChild(el('span', 'text-xs text-slate-400', labels.vprOptimizeHint));
+      if (showOptimized && item.vprInfo.removedTracks > 0) {
+        wrap.appendChild(
+          el(
+            'span',
+            'text-xs text-emerald-600 dark:text-emerald-400',
+            labels.vprOptimized
+              .replace('{n}', String(item.vprInfo.removedTracks))
+              .replace('{before}', formatBytes(item.vprInfo.originalSize))
+              .replace('{after}', formatBytes(item.vprInfo.optimizedSize!)),
+          ),
+        );
+      }
+      row.appendChild(wrap);
     }
 
     const select = el('select', 'input w-32');
@@ -482,6 +520,7 @@ function renderFileControl(labels: EditorLabels, state: EditorState): HTMLElemen
     const picked = Array.from(input.files ?? []);
     for (const file of picked) {
       const textLike = await detectTextLike(file);
+      const vprInfo = await detectVpr(file);
       state.files.push({
         id: newEditorFileId(),
         file,
@@ -489,6 +528,8 @@ function renderFileControl(labels: EditorLabels, state: EditorState): HTMLElemen
         scheme: defaultScheme(textLike),
         password: '',
         textLike,
+        vprOptimize: vprInfo.supported,
+        vprInfo,
       });
     }
     input.value = '';

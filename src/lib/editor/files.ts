@@ -1,4 +1,4 @@
-import { zipSync } from 'fflate';
+import { zipSync, unzip, strFromU8, strToU8 } from 'fflate';
 import { EDITOR_LIMITS } from '@/config';
 
 /** 工程文件上传方案（DESIGN §编辑器 8） */
@@ -14,8 +14,113 @@ export interface EditorFile {
   password: string;
   /** json/xml 探测结果（决定默认方案） */
   textLike: boolean;
+  /** VOCALOID 工程（.vpr）内嵌音频优化开关；detectVpr 通过时默认开启 */
+  vprOptimize?: boolean;
+  /** 选择文件时的 vpr 探测/预优化结果 */
+  vprInfo?: VprOptimizeInfo;
   /** 编辑模式下来自旧 README 的行；方案不可再修改 */
   existing?: { compressed: boolean; encrypted: boolean };
+}
+
+/** VOCALOID 5/6 工程（.vpr）内嵌音频优化结果 */
+export interface VprOptimizeInfo {
+  supported: boolean;
+  /** 不支持原因 */
+  reason?: 'not-zip' | 'no-sequence' | 'unsupported-version' | 'parse-error';
+  /** 预估移除的音频轨数（type=1） */
+  removedTracks: number;
+  originalSize: number;
+  /** 优化后体积（supported 时存在） */
+  optimizedSize?: number;
+}
+
+/** fflate 异步解包（Promise 化，避免大 ZIP 阻塞 UI） */
+function unzipAsync(data: Uint8Array): Promise<Record<string, Uint8Array>> {
+  return new Promise((resolve, reject) => {
+    unzip(data, (err, out) => (err ? reject(err) : resolve(out)));
+  });
+}
+
+/** ZIP 本地文件头魔数（PK\x03\x04；空包 PK\x05\x06） */
+function isZipMagic(bytes: Uint8Array): boolean {
+  if (bytes.length < 4) return false;
+  const pk = bytes[0] === 0x50 && bytes[1] === 0x4b;
+  if (!pk) return false;
+  return (bytes[2] === 0x03 && bytes[3] === 0x04) || (bytes[2] === 0x05 && bytes[3] === 0x06);
+}
+
+/**
+ * 探测 .vpr 工程并预跑优化。
+ * 仅接受 VOCALOID 5/6（sequence.json version.major ∈ {5,6}）；
+ * vprx（VOCALOID7）结构未公开，一律不动。
+ */
+export async function detectVpr(file: File): Promise<VprOptimizeInfo> {
+  const base: VprOptimizeInfo = { supported: false, removedTracks: 0, originalSize: file.size };
+  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
+  if (ext !== 'vpr') return base;
+  const bytes = await readFileBytes(file);
+  if (!isZipMagic(bytes)) return { ...base, reason: 'not-zip' };
+  let entries: Record<string, Uint8Array>;
+  try {
+    entries = await unzipAsync(bytes);
+  } catch {
+    return { ...base, reason: 'not-zip' };
+  }
+  const seqKey = Object.keys(entries).find((k) => k.replace(/\\/g, '/') === 'Project/sequence.json');
+  if (!seqKey) return { ...base, reason: 'no-sequence' };
+  let major: unknown;
+  try {
+    major = JSON.parse(strFromU8(entries[seqKey]))?.version?.major;
+  } catch {
+    return { ...base, reason: 'parse-error' };
+  }
+  if (major !== 5 && major !== 6) return { ...base, reason: 'unsupported-version' };
+  const result = await optimizeVprBytes(bytes);
+  if (!result) return { ...base, reason: 'no-sequence' };
+  return {
+    supported: true,
+    removedTracks: result.removedTracks,
+    originalSize: bytes.length,
+    optimizedSize: result.bytes.length,
+  };
+}
+
+/**
+ * 移除 .vpr 内嵌音频（方案 B，数据自洽）：
+ * ZIP 内删净 Project/Audio/* + sequence.json 的 tracks 过滤掉 type===1（音频轨），
+ * 其余条目（sequence.json/音符/参数/声库表）原样保留。
+ * 返回 null 表示输入不是可处理的 vpr。
+ */
+export async function optimizeVprBytes(
+  bytes: Uint8Array,
+): Promise<{ bytes: Uint8Array; removedTracks: number } | null> {
+  let entries: Record<string, Uint8Array>;
+  try {
+    entries = await unzipAsync(bytes);
+  } catch {
+    return null;
+  }
+  const seqKey = Object.keys(entries).find((k) => k.replace(/\\/g, '/') === 'Project/sequence.json');
+  if (!seqKey) return null;
+  let doc: { tracks?: Array<{ type?: number } | Record<string, unknown>> };
+  try {
+    doc = JSON.parse(strFromU8(entries[seqKey]));
+  } catch {
+    return null;
+  }
+  const tracks = Array.isArray(doc.tracks) ? doc.tracks : [];
+  const kept = tracks.filter((t) => (t as { type?: number })?.type !== 1);
+  doc.tracks = kept as never;
+  const out: Record<string, Uint8Array> = {};
+  for (const [name, content] of Object.entries(entries)) {
+    const normalized = name.replace(/\\/g, '/');
+    if (normalized === 'Project/sequence.json') {
+      out[normalized] = strToU8(JSON.stringify(doc));
+    } else if (!normalized.startsWith('Project/Audio/')) {
+      out[normalized] = content;
+    }
+  }
+  return { bytes: zipSync(out), removedTracks: tracks.length - kept.length };
 }
 
 export function newEditorFileId(): string {

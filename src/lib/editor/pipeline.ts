@@ -298,13 +298,13 @@ async function fileChange(
   file: File,
   scheme: EditorFile['scheme'],
   password?: string,
-  vprOptimize?: boolean,
+  vprMode?: 'vpr' | 'strip-large',
 ): Promise<FileChange> {
   let upload = file;
-  if (vprOptimize) {
-    // vpr 内嵌音频优化（版权安全）：移除 Project/Audio/* 与音频轨后再走上传方案
+  if (vprMode) {
+    // vpr/vprx 内嵌音频优化（版权安全）：移除音频文件（vpr 模式额外移除音频轨）后再走上传方案
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const optimized = await optimizeVprBytes(bytes);
+    const optimized = await optimizeVprBytes(bytes, vprMode);
     if (optimized) {
       // slice() 得到独立 ArrayBuffer（BlobPart 类型要求 ArrayBuffer 而非 ArrayBufferLike 视图）
       upload = new File([optimized.bytes.slice().buffer as ArrayBuffer], file.name);
@@ -709,7 +709,7 @@ export async function publishSubmission(
         compressed: f.scheme === 'zip',
         encrypted: f.scheme === 'encrypt',
       });
-      changes.push(await fileChange(`${POSTS_DIR}/${slug}/${stored}`, f.file, f.scheme, f.password, f.vprOptimize));
+      changes.push(await fileChange(`${POSTS_DIR}/${slug}/${stored}`, f.file, f.scheme, f.password, f.vprOptimize ? (f.vprInfo?.mode ?? 'vpr') : undefined));
     }
     changes.push({
       path: `${POSTS_DIR}/${slug}/README.md`,
@@ -880,7 +880,7 @@ export async function updateSubmission(
       const stored = f.existing
         ? storedProjectFileName({ name: f.name, compressed: f.existing.compressed, encrypted: f.existing.encrypted })
         : storedProjectFileName({ name: f.name, compressed: f.scheme === 'zip', encrypted: f.scheme === 'encrypt' });
-      changes.push(await fileChange(`${POSTS_DIR}/${slug}/${stored}`, f.file!, f.scheme, f.password, f.vprOptimize));
+      changes.push(await fileChange(`${POSTS_DIR}/${slug}/${stored}`, f.file!, f.scheme, f.password, f.vprOptimize ? (f.vprInfo?.mode ?? 'vpr') : undefined));
     }
     changes.push({ path: `${POSTS_DIR}/${slug}/README.md`, content: readme, encoding: 'utf-8' });
     if (updatedEntry) {

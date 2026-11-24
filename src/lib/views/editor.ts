@@ -60,6 +60,7 @@ export interface EditorLabels {
   vprOptimize: string;
   vprOptimizeHint: string;
   vprOptimized: string;
+  vprStripped: string;
   vprUnsupported: string;
   scheme: string;
   schemeRaw: string;
@@ -446,17 +447,20 @@ function renderFileRows(
       toggle.appendChild(el('span', undefined, labels.vprOptimize));
       wrap.appendChild(toggle);
       wrap.appendChild(el('span', 'text-xs text-slate-400', labels.vprOptimizeHint));
-      if (showOptimized && item.vprInfo.removedTracks > 0) {
-        wrap.appendChild(
-          el(
-            'span',
-            'text-xs text-emerald-600 dark:text-emerald-400',
-            labels.vprOptimized
-              .replace('{n}', String(item.vprInfo.removedTracks))
-              .replace('{before}', formatBytes(item.vprInfo.originalSize))
-              .replace('{after}', formatBytes(item.vprInfo.optimizedSize!)),
-          ),
-        );
+      const info = item.vprInfo;
+      if (showOptimized && info) {
+        const summary =
+          info.mode === 'strip-large'
+            ? labels.vprStripped
+                .replace('{m}', String(info.removedFiles ?? 0))
+                .replace('{before}', formatBytes(info.originalSize))
+                .replace('{after}', formatBytes(info.optimizedSize!))
+            : labels.vprOptimized
+                .replace('{n}', String(info.removedTracks ?? 0))
+                .replace('{m}', String(info.removedFiles ?? 0))
+                .replace('{before}', formatBytes(info.originalSize))
+                .replace('{after}', formatBytes(info.optimizedSize!));
+        wrap.appendChild(el('span', 'text-xs text-emerald-600 dark:text-emerald-400', summary));
       }
       row.appendChild(wrap);
     }

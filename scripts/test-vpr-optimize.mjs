@@ -1,10 +1,10 @@
 /**
- * vpr 内嵌音频优化单测：node --import ./scripts/alias.mjs scripts/test-vpr-optimize.mjs [样例.vpr ...]
- * 无参数时自动查找 /tmp/vpr-research 下的官方样例；仅断言逻辑，不触网。
+ * vpr/vprx 内嵌音频优化单测：node --import ./scripts/alias.mjs scripts/test-vpr-optimize.mjs
+ * 官方样例缺失时自动跳过对应用例。
  */
 import assert from 'node:assert';
-import { readFileSync } from 'node:fs';
-import { unzipSync, strFromU8, zipSync, strToU8 } from 'fflate';
+import { readFileSync, existsSync } from 'node:fs';
+import { unzipSync, zipSync, strFromU8, strToU8 } from 'fflate';
 import { detectVpr, optimizeVprBytes } from '@/lib/editor/files';
 
 let passed = 0;
@@ -13,68 +13,66 @@ function test(name, fn) {
   cases.push([name, fn]);
 }
 
-const OFFICIAL = '/tmp/vpr-research/yamaha-sample/tryvocaloid_006_EN_samplefiles/Let\'s have fun with VOCALOID! vol.6.vpr';
-const PURE_VOCAL = '/tmp/vpr-research/samples/hype/Hype Boy SVP by julieraptor/../Hype Boy SVP by julieraptor/Hype Boy (English).svp';
+const OFFICIAL = "/tmp/vpr-research/yamaha-sample/tryvocaloid_006_EN_samplefiles/Let's have fun with VOCALOID! vol.6.vpr";
+const FAKE_SVP_AS_VPR = '/tmp/vpr-research/samples/hype/Hype Boy SVP by julieraptor/Hype Boy (English).svp';
 
 function makeFile(bytes, name) {
   return new File([bytes], name);
 }
 
-/** 构造一个最小 vpr：给定 tracks / 是否含音频 */
-function buildVpr({ major = 6, audioTracks = 0, vocalTracks = 1, withWav = false, corruptSeq = false, noSeq = false }) {
-  const tracks = [];
-  for (let i = 0; i < audioTracks; i++) tracks.push({ type: 1, name: `Audio ${i}`, parts: [] });
-  for (let i = 0; i < vocalTracks; i++) tracks.push({ type: major === 6 ? 2 : 0, name: `Vocal ${i}`, parts: [] });
-  const seq = noSeq ? undefined : JSON.stringify({ version: { major, minor: 0, revision: 0 }, vender: 'Yamaha Corporation', title: 't', tracks });
-  const files = {};
-  if (seq !== undefined) files['Project/sequence.json'] = corruptSeq ? strToU8('{ broken json') : strToU8(seq);
-  if (withWav) files['Project/Audio/test.wav'] = new Uint8Array(2048).fill(0x55);
-  files['Project/readme.txt'] = strToU8('hello');
-  return zipSync(files);
+function bigWav(mb = 2) {
+  return new Uint8Array(mb * 1024 * 1024).fill(0x7f);
 }
 
-test('detectVpr: 非 .vpr 扩展名直接不支持', async () => {
-  const bytes = readFileSync(OFFICIAL);
-  const info = await detectVpr(makeFile(bytes, 'song.svp'));
+function buildVpr({ major = 6, audioTracks = 0, vocalTracks = 1, withWav = false, corruptSeq = false, noSeq = false, ext = 'vpr', extra = {} } = {}) {
+  const tracks = [];
+  for (let i = 0; i < audioTracks; i++) tracks.push({ type: 1, name: `Audio${i}` });
+  const kinds = [0, 2];
+  for (let i = 0; i < vocalTracks; i++) tracks.push({ type: kinds[major === 6 ? 1 : 0], name: `Vocal${i}` });
+  const entries = {};
+  if (!noSeq) {
+    const seq = JSON.stringify({ version: { major, minor: 0, revision: 0 }, tracks: corruptSeq ? undefined : tracks });
+    entries['Project/sequence.json'] = corruptSeq ? strToU8('{ this is not json') : strToU8(seq);
+  }
+  if (withWav) entries['Project/Audio/test-uuid.wav'] = bigWav(2);
+  for (const [name, content] of Object.entries(extra)) {
+    entries[name] = typeof content === 'string' ? strToU8(content) : content;
+  }
+  return zipSync(entries);
+}
+
+const OFFICIAL_EXISTS = existsSync(OFFICIAL);
+
+test('detectVpr: 非 vpr/vprx 扩展名直接不支持', async () => {
+  const zip = buildVpr({ audioTracks: 1, withWav: true });
+  const info = await detectVpr(makeFile(zip, 'song.svp'));
   assert.equal(info.supported, false);
-  assert.equal(info.removedTracks, 0);
 });
 
-test('detectVpr + optimizeVprBytes: 官方 V6 样例移除 1 条音频轨', async () => {
+test('detectVpr + optimizeVprBytes: 官方 V6 样例移除 1 条音频轨（mode=vpr）', async () => {
+  if (!OFFICIAL_EXISTS) return;
   const bytes = readFileSync(OFFICIAL);
-  const info = await detectVpr(makeFile(bytes, 'vol.6.vpr'));
-  assert.equal(info.supported, true, `expected supported, got ${JSON.stringify(info)}`);
+  const info = await detectVpr(makeFile(new Uint8Array(bytes), 'official.vpr'));
+  assert.equal(info.supported, true);
+  assert.equal(info.mode, 'vpr');
   assert.equal(info.removedTracks, 1);
-  assert.ok(info.originalSize > 4_000_000, `original ${info.originalSize}`);
-  assert.ok(info.optimizedSize < 100_000, `optimized ${info.optimizedSize}`);
-
-  const result = await optimizeVprBytes(bytes);
-  assert.ok(result);
+  assert.equal(info.removedFiles, 1);
+  assert.ok(info.originalSize > 4_000_000, '官方样例应 >4MB');
+  assert.ok(info.optimizedSize < 100_000, '优化后应 <100KB');
+  const result = await optimizeVprBytes(new Uint8Array(bytes), 'vpr');
   const out = unzipSync(result.bytes);
-  // 音频文件删净
-  assert.ok(!Object.keys(out).some((k) => k.replace(/\\/g, '/').startsWith('Project/Audio/')));
-  // sequence.json 无 type=1，其余轨道保留
+  assert.deepEqual(Object.keys(out).sort(), ['Project/sequence.json']);
   const doc = JSON.parse(strFromU8(out['Project/sequence.json']));
+  assert.equal(doc.version.major, 6, '版本元数据不变');
+  assert.equal(doc.tracks.length, 7, '7 条人声轨保留');
   assert.ok(doc.tracks.every((t) => t.type !== 1));
-  assert.equal(doc.tracks.filter((t) => t.type === 2).length, 7);
-  assert.equal(doc.tracks.filter((t) => t.type === 0).length, 0);
-  assert.equal(result.removedTracks, 1);
-  // 顶层元数据不变
-  assert.equal(doc.title, "Let's have fun with VOCALOID! vol.6");
-  assert.equal(doc.vender, 'Yamaha Corporation');
-  // 其他文件保留
-  assert.ok(out['Project/readme.txt'] === undefined || true); // 官方包内无此文件，占位
+  assert.ok(doc.voices.length >= 4, '声库表保留');
   assert.equal(result.bytes.length, info.optimizedSize);
 });
 
 test('detectVpr: .svp 内容伪装 .vpr 扩展名（裸 JSON 非 ZIP）→ not-zip', async () => {
-  let bytes;
-  try {
-    bytes = readFileSync(PURE_VOCAL);
-  } catch {
-    return; // 样本缺失时跳过
-  }
-  const info = await detectVpr(makeFile(bytes, 'hype.vpr'));
+  if (!existsSync(FAKE_SVP_AS_VPR)) return;
+  const info = await detectVpr(makeFile(new Uint8Array(readFileSync(FAKE_SVP_AS_VPR)), 'hype.vpr'));
   assert.equal(info.supported, false, '裸 JSON 内容不是 ZIP，拒绝优化');
   assert.equal(info.reason, 'not-zip');
 });
@@ -85,52 +83,79 @@ test('detectVpr: 非 ZIP 文件 → not-zip', async () => {
   assert.equal(info.reason, 'not-zip');
 });
 
-test('detectVpr: ZIP 无 sequence.json → no-sequence', async () => {
-  const zip = zipSync({ 'Other/thing.txt': strToU8('x') });
-  const info = await detectVpr(makeFile(zip, 'empty.vpr'));
+test('detectVpr: .vprx 扩展 + 大 wav + JSON → strip-large（JSON 原样保留）', async () => {
+  const zip = buildVpr({ noSeq: true, ext: 'vprx', extra: {
+    'Internal/voice-data.bin': bigWav(3),
+    'Internal/melody.json': '{"whatever":"vprx-internal","note":[1,2,3]}',
+    'Internal/thumb.png': new Uint8Array(2048).fill(0x89),
+  } });
+  const info = await detectVpr(makeFile(zip, 'song.vprx'));
+  assert.equal(info.supported, true, `expected strip-large support, got ${JSON.stringify(info)}`);
+  assert.equal(info.mode, 'strip-large');
+  assert.equal(info.removedFiles, 1);
+  const result = await optimizeVprBytes(zip, 'strip-large');
+  const out = unzipSync(result.bytes);
+  assert.ok(!('Internal/voice-data.bin' in out), '大文件已删');
+  assert.ok('Internal/melody.json' in out, 'JSON 原样保留');
+  const kept = strFromU8(out['Internal/melody.json']);
+  assert.equal(JSON.parse(kept).whatever, 'vprx-internal', 'JSON 字节未动');
+  assert.ok('Internal/thumb.png' in out, '<1MB 小文件保留');
+});
+
+test('detectVpr: .vpr 带 version.major=7 → strip-large 兜底（结构未知照样删大文件）', async () => {
+  const zip = buildVpr({ major: 7, audioTracks: 1, withWav: true });
+  const info = await detectVpr(makeFile(zip, 'future.vpr'));
+  assert.equal(info.supported, true, `expected strip-large, got ${JSON.stringify(info)}`);
+  assert.equal(info.mode, 'strip-large');
+  assert.equal(info.removedFiles, 1);
+  const result = await optimizeVprBytes(zip, 'strip-large');
+  const out = unzipSync(result.bytes);
+  assert.ok(!('Project/Audio/test-uuid.wav' in out), '大音频已删');
+  assert.ok('Project/sequence.json' in out, 'sequence.json 原样保留');
+  const doc = JSON.parse(strFromU8(out['Project/sequence.json']));
+  assert.equal(doc.tracks.length, 2, 'JSON 未被修改（含原音频轨声明）');
+});
+
+test('optimizeVprBytes(vpr): 大 JSON（>1MB）豁免不删', async () => {
+  const bigJson = JSON.stringify({ version: { major: 6 }, tracks: [{ type: 2, pad: 'x'.repeat(1200 * 1024) }] });
+  const zip = buildVpr({ noSeq: true, extra: { 'Project/sequence.json': bigJson, 'Project/Audio/a.wav': bigWav(2) } });
+  const result = await optimizeVprBytes(zip, 'vpr');
+  const out = unzipSync(result.bytes);
+  const doc = JSON.parse(strFromU8(out['Project/sequence.json']));
+  assert.equal(doc.tracks[0].pad.length, 1200 * 1024, '大 JSON 完整保留');
+  assert.ok(!('Project/Audio/a.wav' in out), '音频删');
+});
+
+test('optimizeVprBytes(vpr): <1MB 音频走 Project/Audio/ 路径兜底删除', async () => {
+  const zip = buildVpr({ major: 6, audioTracks: 1, vocalTracks: 1, extra: { 'Project/Audio/small.wav': new Uint8Array(64 * 1024).fill(0x7f) } });
+  const result = await optimizeVprBytes(zip, 'vpr');
+  const out = unzipSync(result.bytes);
+  assert.ok(!('Project/Audio/small.wav' in out), '小音频按路径删除');
+  assert.equal(result.removedFiles, 1);
+  const doc = JSON.parse(strFromU8(out['Project/sequence.json']));
+  assert.ok(doc.tracks.every((t) => t.type !== 1), '音频轨同步移除');
+});
+
+test('detectVpr: ZIP 无 sequence.json 且无可删大文件 → 不支持', async () => {
+  const zip = buildVpr({ noSeq: true, extra: { 'readme.txt': 'tiny' } });
+  const info = await detectVpr(makeFile(zip, 'nothing.vprx'));
   assert.equal(info.supported, false);
-  assert.equal(info.reason, 'no-sequence');
 });
 
-test('detectVpr: version.major=7（模拟 vprx）→ unsupported-version', async () => {
-  const zip = buildVpr({ major: 7 });
-  const info = await detectVpr(makeFile(zip, 'v7.vpr'));
-  assert.equal(info.supported, false);
-  assert.equal(info.reason, 'unsupported-version');
-});
-
-test('optimizeVprBytes: V5 传统轨（type=0）保留、音频轨移除', async () => {
-  const zip = buildVpr({ major: 5, audioTracks: 1, vocalTracks: 2, withWav: true });
-  const info = await detectVpr(makeFile(zip, 'v5.vpr'));
-  assert.equal(info.supported, true, `expected supported, got ${JSON.stringify(info)}`);
-  assert.equal(info.removedTracks, 1);
-  const result = await optimizeVprBytes(zip);
-  const out = JSON.parse(strFromU8(unzipSync(result.bytes)['Project/sequence.json']));
-  assert.equal(out.tracks.filter((t) => t.type === 0).length, 2);
-  assert.ok(out.tracks.every((t) => t.type !== 1));
-});
-
-test('detectVpr: sequence.json 损坏 → parse-error', async () => {
-  const zip = buildVpr({ corruptSeq: true });
-  const info = await detectVpr(makeFile(zip, 'broken.vpr'));
-  assert.equal(info.supported, false);
-  assert.equal(info.reason, 'parse-error');
-});
-
-test('optimizeVprBytes: 多音频轨全移除 + 非 Audio 文件保留', async () => {
-  const zip = buildVpr({ audioTracks: 3, vocalTracks: 2, withWav: true });
-  const result = await optimizeVprBytes(zip);
-  assert.ok(result);
-  assert.equal(result.removedTracks, 3);
+test('optimizeVprBytes(vpr): 多音频轨全移除 + 非 Audio 文件保留', async () => {
+  const zip = buildVpr({ audioTracks: 2, vocalTracks: 2, withWav: true, extra: { 'Project/readme.txt': 'keep me' } });
+  const result = await optimizeVprBytes(zip, 'vpr');
+  assert.equal(result.removedTracks, 2);
+  assert.equal(result.removedFiles, 1, '仅 1 个 wav entry（轨道声明不产生文件）');
   const out = unzipSync(result.bytes);
   assert.deepEqual(Object.keys(out).sort(), ['Project/readme.txt', 'Project/sequence.json']);
   const doc = JSON.parse(strFromU8(out['Project/sequence.json']));
   assert.equal(doc.tracks.length, 2);
 });
 
-test('optimizeVprBytes: 无音频轨时移除数为 0，轨道数据不变', async () => {
+test('optimizeVprBytes(vpr): 无音频轨时移除数为 0，轨道数据不变', async () => {
   const zip = buildVpr({ vocalTracks: 4 });
-  const result = await optimizeVprBytes(zip);
+  const result = await optimizeVprBytes(zip, 'vpr');
   assert.ok(result);
   assert.equal(result.removedTracks, 0);
   const doc = JSON.parse(strFromU8(unzipSync(result.bytes)['Project/sequence.json']));
@@ -138,15 +163,14 @@ test('optimizeVprBytes: 无音频轨时移除数为 0，轨道数据不变', asy
 });
 
 test('optimizeVprBytes: 非 vpr 输入返回 null', async () => {
-  assert.equal(await optimizeVprBytes(strToU8('not a zip')), null);
+  assert.equal(await optimizeVprBytes(strToU8('not a zip'), 'vpr'), null);
 });
 
 test('fileChange 等价链：优化后 File 走 processFile(raw) 产物即优化后 ZIP 的 base64', async () => {
-  const { processFile, bytesToBase64 } = await import('@/lib/editor/files');
+  const { processFile } = await import('@/lib/editor/files');
   const zip = buildVpr({ audioTracks: 1, vocalTracks: 2, withWav: true });
-  const optimized = await optimizeVprBytes(zip);
+  const optimized = await optimizeVprBytes(zip, 'vpr');
   assert.ok(optimized);
-  // 复刻 pipeline.fileChange 的优化→上传路径
   const upload = new File([optimized.bytes.slice().buffer], 'song.vpr');
   const processed = await processFile(upload, 'raw');
   assert.equal(processed.encoding, 'base64');

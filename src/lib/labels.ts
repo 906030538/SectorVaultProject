@@ -227,6 +227,7 @@ export function buildEditorLabels(locale: Locale): EditorLabels {
     vprOptimize: t(locale, 'editor.vprOptimize'),
     vprOptimizeHint: t(locale, 'editor.vprOptimizeHint'),
     vprOptimized: t(locale, 'editor.vprOptimized'),
+    vprStripped: t(locale, 'editor.vprStripped'),
     vprUnsupported: t(locale, 'editor.vprUnsupported'),
     scheme: t(locale, 'editor.scheme'),
     schemeRaw: t(locale, 'editor.schemeRaw'),

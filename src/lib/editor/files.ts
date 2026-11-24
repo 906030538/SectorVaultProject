@@ -22,16 +22,39 @@ export interface EditorFile {
   existing?: { compressed: boolean; encrypted: boolean };
 }
 
-/** VOCALOID 5/6 工程（.vpr）内嵌音频优化结果 */
+/** VOCALOID 工程（.vpr/.vprx）内嵌音频优化结果 */
 export interface VprOptimizeInfo {
   supported: boolean;
+  /**
+   * 优化模式：
+   * - vpr：VOCALOID 5/6 结构已知，删音频文件 + 移除音频轨（type=1），数据自洽
+   * - strip-large：结构未知（vprx 等），仅删除大文件（阈值 + 文本类排除），不动任何 JSON
+   */
+  mode?: 'vpr' | 'strip-large';
   /** 不支持原因 */
-  reason?: 'not-zip' | 'no-sequence' | 'unsupported-version' | 'parse-error';
-  /** 预估移除的音频轨数（type=1） */
-  removedTracks: number;
+  reason?: 'not-zip' | 'parse-error';
+  /** vpr 模式：预估移除的音频轨数（type=1） */
+  removedTracks?: number;
+  /** 移除的文件总数（两模式通用） */
+  removedFiles?: number;
   originalSize: number;
   /** 优化后体积（supported 时存在） */
   optimizedSize?: number;
+}
+
+/** 删大文件阈值：超过此体积（解压后）的非文本类文件一律移除 */
+const VPR_STRIP_MIN_BYTES = 1024 * 1024;
+
+/** 文本类扩展名（工程数据所在），任何情况下不删 */
+const VPR_TEXT_EXTS = new Set(['json', 'xml', 'txt', 'md', 'yaml', 'yml', 'html', 'csv']);
+
+function fileExt(name: string): string {
+  return name.split('.').pop()?.toLowerCase() ?? '';
+}
+
+/** 是否为应移除的大文件（文本类豁免：工程数据哪怕几 MB 也不能删） */
+function isStrippableLarge(name: string, size: number): boolean {
+  return size > VPR_STRIP_MIN_BYTES && !VPR_TEXT_EXTS.has(fileExt(name));
 }
 
 /** fflate 异步解包（Promise 化，避免大 ZIP 阻塞 UI） */
@@ -50,14 +73,14 @@ function isZipMagic(bytes: Uint8Array): boolean {
 }
 
 /**
- * 探测 .vpr 工程并预跑优化。
- * 仅接受 VOCALOID 5/6（sequence.json version.major ∈ {5,6}）；
- * vprx（VOCALOID7）结构未公开，一律不动。
+ * 探测 VOCALOID 工程（.vpr/.vprx）并预跑优化。
+ * - .vpr + sequence.json major ∈ {5,6}：vpr 精确模式（删音频+移除音频轨）
+ * - .vprx（VOCALOID7）或结构未知的 .vpr：strip-large 模式（只删大文件，不动 JSON）
  */
 export async function detectVpr(file: File): Promise<VprOptimizeInfo> {
-  const base: VprOptimizeInfo = { supported: false, removedTracks: 0, originalSize: file.size };
-  const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-  if (ext !== 'vpr') return base;
+  const base: VprOptimizeInfo = { supported: false, originalSize: file.size };
+  const ext = fileExt(file.name);
+  if (ext !== 'vpr' && ext !== 'vprx') return base;
   const bytes = await readFileBytes(file);
   if (!isZipMagic(bytes)) return { ...base, reason: 'not-zip' };
   let entries: Record<string, Uint8Array>;
@@ -67,60 +90,102 @@ export async function detectVpr(file: File): Promise<VprOptimizeInfo> {
     return { ...base, reason: 'not-zip' };
   }
   const seqKey = Object.keys(entries).find((k) => k.replace(/\\/g, '/') === 'Project/sequence.json');
-  if (!seqKey) return { ...base, reason: 'no-sequence' };
+  // vprx 或未含 sequence.json：结构未知 → 只删大文件（内部 JSON 一概不动）
+  if (!seqKey) return await previewStripLarge(entries, bytes.length);
   let major: unknown;
   try {
     major = JSON.parse(strFromU8(entries[seqKey]))?.version?.major;
   } catch {
-    return { ...base, reason: 'parse-error' };
+    // sequence.json 损坏：文件级删除不受影响 → strip-large 兜底
+    return await previewStripLarge(entries, bytes.length);
   }
-  if (major !== 5 && major !== 6) return { ...base, reason: 'unsupported-version' };
-  const result = await optimizeVprBytes(bytes);
-  if (!result) return { ...base, reason: 'no-sequence' };
+  if (major !== 5 && major !== 6) return await previewStripLarge(entries, bytes.length);
+  const result = await optimizeVprBytes(bytes, 'vpr');
+  if (!result) return { ...base, reason: 'parse-error' };
   return {
     supported: true,
+    mode: 'vpr',
     removedTracks: result.removedTracks,
+    removedFiles: result.removedFiles,
     originalSize: bytes.length,
     optimizedSize: result.bytes.length,
   };
 }
 
+/** strip-large 预览：无文件可删时视为不支持（保持原样上传） */
+async function previewStripLarge(
+  entries: Record<string, Uint8Array>,
+  originalSize: number,
+): Promise<VprOptimizeInfo> {
+  const removedFiles = Object.entries(entries).filter(([name, content]) =>
+    isStrippableLarge(name, content.length),
+  ).length;
+  if (removedFiles === 0) {
+    return { supported: false, originalSize };
+  }
+  const result = await optimizeVprBytesFromEntries(entries, 'strip-large');
+  return {
+    supported: true,
+    mode: 'strip-large',
+    removedFiles,
+    originalSize,
+    optimizedSize: result.bytes.length,
+  };
+}
+
 /**
- * 移除 .vpr 内嵌音频（方案 B，数据自洽）：
- * ZIP 内删净 Project/Audio/* + sequence.json 的 tracks 过滤掉 type===1（音频轨），
- * 其余条目（sequence.json/音符/参数/声库表）原样保留。
- * 返回 null 表示输入不是可处理的 vpr。
+ * 移除 VOCALOID 工程内嵌音频。
+ * - vpr 模式：删 Project/Audio/* + 删大文件 + sequence.json 移除音频轨（type=1），数据自洽
+ * - strip-large 模式：仅删大文件（阈值 + 文本类豁免），内部 JSON 一概不动（未知 schema 不盲改）
+ * 返回 null 表示输入不可解包。
  */
 export async function optimizeVprBytes(
   bytes: Uint8Array,
-): Promise<{ bytes: Uint8Array; removedTracks: number } | null> {
+  mode: 'vpr' | 'strip-large' = 'vpr',
+): Promise<{ bytes: Uint8Array; removedTracks: number; removedFiles: number } | null> {
   let entries: Record<string, Uint8Array>;
   try {
     entries = await unzipAsync(bytes);
   } catch {
     return null;
   }
+  return optimizeVprBytesFromEntries(entries, mode);
+}
+
+function optimizeVprBytesFromEntries(
+  entries: Record<string, Uint8Array>,
+  mode: 'vpr' | 'strip-large',
+): { bytes: Uint8Array; removedTracks: number; removedFiles: number } {
   const seqKey = Object.keys(entries).find((k) => k.replace(/\\/g, '/') === 'Project/sequence.json');
-  if (!seqKey) return null;
-  let doc: { tracks?: Array<{ type?: number } | Record<string, unknown>> };
-  try {
-    doc = JSON.parse(strFromU8(entries[seqKey]));
-  } catch {
-    return null;
-  }
-  const tracks = Array.isArray(doc.tracks) ? doc.tracks : [];
-  const kept = tracks.filter((t) => (t as { type?: number })?.type !== 1);
-  doc.tracks = kept as never;
   const out: Record<string, Uint8Array> = {};
+  let removedFiles = 0;
+  let removedTracks = 0;
   for (const [name, content] of Object.entries(entries)) {
     const normalized = name.replace(/\\/g, '/');
-    if (normalized === 'Project/sequence.json') {
-      out[normalized] = strToU8(JSON.stringify(doc));
-    } else if (!normalized.startsWith('Project/Audio/')) {
-      out[normalized] = content;
+    if (normalized !== seqKey && isStrippableLarge(normalized, content.length)) {
+      removedFiles++;
+      continue;
+    }
+    if (mode === 'vpr' && normalized !== 'Project/sequence.json' && normalized.startsWith('Project/Audio/')) {
+      // 低于阈值的小音频文件：路径规则兜底删除（音频轨已移除，孤儿文件无意义）
+      removedFiles++;
+      continue;
+    }
+    out[normalized] = content;
+  }
+  if (mode === 'vpr' && seqKey && entries[seqKey]) {
+    try {
+      const doc = JSON.parse(strFromU8(entries[seqKey]));
+      const tracks = Array.isArray(doc.tracks) ? doc.tracks : [];
+      const kept = tracks.filter((t: { type?: number }) => t?.type !== 1);
+      doc.tracks = kept;
+      removedTracks = tracks.length - kept.length;
+      out[seqKey] = strToU8(JSON.stringify(doc));
+    } catch {
+      // JSON 损坏：保留原样（文件级删除已生效）
     }
   }
-  return { bytes: zipSync(out), removedTracks: tracks.length - kept.length };
+  return { bytes: zipSync(out), removedTracks, removedFiles };
 }
 
 export function newEditorFileId(): string {

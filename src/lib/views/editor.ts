@@ -450,7 +450,7 @@ function renderFileRows(
       const info = item.vprInfo;
       if (showOptimized && info) {
         const summary =
-          info.mode === 'strip-large'
+          info.mode === 'strip-audio'
             ? labels.vprStripped
                 .replace('{m}', String(info.removedFiles ?? 0))
                 .replace('{before}', formatBytes(info.originalSize))

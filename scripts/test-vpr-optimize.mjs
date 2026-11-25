@@ -24,6 +24,14 @@ function bigWav(mb = 2) {
   return new Uint8Array(mb * 1024 * 1024).fill(0x7f);
 }
 
+/** 真 RIFF/WAVE 魔数文件（任意体积；用于魔数嗅探用例） */
+function riffWav(mb = 1) {
+  const data = new Uint8Array(mb * 1024 * 1024).fill(0x11);
+  data.set(strToU8('RIFF'), 0);
+  data.set(strToU8('WAVE'), 8);
+  return data;
+}
+
 function buildVpr({ major = 6, audioTracks = 0, vocalTracks = 1, withWav = false, corruptSeq = false, noSeq = false, ext = 'vpr', extra = {} } = {}) {
   const tracks = [];
   for (let i = 0; i < audioTracks; i++) tracks.push({ type: 1, name: `Audio${i}` });
@@ -83,32 +91,36 @@ test('detectVpr: 非 ZIP 文件 → not-zip', async () => {
   assert.equal(info.reason, 'not-zip');
 });
 
-test('detectVpr: .vprx 扩展 + 大 wav + JSON → strip-large（JSON 原样保留）', async () => {
+test('detectVpr: .vprx + 音频（扩展名/魔数）→ strip-audio（仅删音频，JSON/立绘/大 bin 保留）', async () => {
   const zip = buildVpr({ noSeq: true, ext: 'vprx', extra: {
-    'Internal/voice-data.bin': bigWav(3),
+    'Internal/vocal.wav': bigWav(3),
+    'Internal/no-ext-audio': riffWav(1),
     'Internal/melody.json': '{"whatever":"vprx-internal","note":[1,2,3]}',
-    'Internal/thumb.png': new Uint8Array(2048).fill(0x89),
+    'Internal/artwork.png': bigWav(2),
+    'Internal/voice-data.bin': bigWav(3),
   } });
   const info = await detectVpr(makeFile(zip, 'song.vprx'));
-  assert.equal(info.supported, true, `expected strip-large support, got ${JSON.stringify(info)}`);
-  assert.equal(info.mode, 'strip-large');
-  assert.equal(info.removedFiles, 1);
-  const result = await optimizeVprBytes(zip, 'strip-large');
+  assert.equal(info.supported, true, `expected strip-audio support, got ${JSON.stringify(info)}`);
+  assert.equal(info.mode, 'strip-audio');
+  assert.equal(info.removedFiles, 2, '扩展名 wav + 魔数 RIFF 各删 1 个');
+  const result = await optimizeVprBytes(zip, 'strip-audio');
   const out = unzipSync(result.bytes);
-  assert.ok(!('Internal/voice-data.bin' in out), '大文件已删');
+  assert.ok(!('Internal/vocal.wav' in out), '.wav 扩展名已删');
+  assert.ok(!('Internal/no-ext-audio' in out), 'RIFF 魔数无扩展名也删');
   assert.ok('Internal/melody.json' in out, 'JSON 原样保留');
   const kept = strFromU8(out['Internal/melody.json']);
   assert.equal(JSON.parse(kept).whatever, 'vprx-internal', 'JSON 字节未动');
-  assert.ok('Internal/thumb.png' in out, '<1MB 小文件保留');
+  assert.ok('Internal/artwork.png' in out, '2MB PNG 立绘保留（非音频不删）');
+  assert.ok('Internal/voice-data.bin' in out, '3MB 非 .wav 的 .bin 保留（非音频不删）');
 });
 
-test('detectVpr: .vpr 带 version.major=7 → strip-large 兜底（结构未知照样删大文件）', async () => {
+test('detectVpr: .vpr 带 version.major=7 → strip-audio 兜底（删音频、JSON 不动）', async () => {
   const zip = buildVpr({ major: 7, audioTracks: 1, withWav: true });
   const info = await detectVpr(makeFile(zip, 'future.vpr'));
   assert.equal(info.supported, true, `expected strip-large, got ${JSON.stringify(info)}`);
-  assert.equal(info.mode, 'strip-large');
+  assert.equal(info.mode, 'strip-audio');
   assert.equal(info.removedFiles, 1);
-  const result = await optimizeVprBytes(zip, 'strip-large');
+  const result = await optimizeVprBytes(zip, 'strip-audio');
   const out = unzipSync(result.bytes);
   assert.ok(!('Project/Audio/test-uuid.wav' in out), '大音频已删');
   assert.ok('Project/sequence.json' in out, 'sequence.json 原样保留');
@@ -116,7 +128,7 @@ test('detectVpr: .vpr 带 version.major=7 → strip-large 兜底（结构未知�
   assert.equal(doc.tracks.length, 2, 'JSON 未被修改（含原音频轨声明）');
 });
 
-test('optimizeVprBytes(vpr): 大 JSON（>1MB）豁免不删', async () => {
+test('optimizeVprBytes(vpr): 大 JSON 豁免不删（非音频无论体积保留）', async () => {
   const bigJson = JSON.stringify({ version: { major: 6 }, tracks: [{ type: 2, pad: 'x'.repeat(1200 * 1024) }] });
   const zip = buildVpr({ noSeq: true, extra: { 'Project/sequence.json': bigJson, 'Project/Audio/a.wav': bigWav(2) } });
   const result = await optimizeVprBytes(zip, 'vpr');
@@ -126,7 +138,7 @@ test('optimizeVprBytes(vpr): 大 JSON（>1MB）豁免不删', async () => {
   assert.ok(!('Project/Audio/a.wav' in out), '音频删');
 });
 
-test('optimizeVprBytes(vpr): <1MB 音频走 Project/Audio/ 路径兜底删除', async () => {
+test('optimizeVprBytes(vpr): 音频走 Project/Audio/ 路径兜底删除', async () => {
   const zip = buildVpr({ major: 6, audioTracks: 1, vocalTracks: 1, extra: { 'Project/Audio/small.wav': new Uint8Array(64 * 1024).fill(0x7f) } });
   const result = await optimizeVprBytes(zip, 'vpr');
   const out = unzipSync(result.bytes);
@@ -136,7 +148,7 @@ test('optimizeVprBytes(vpr): <1MB 音频走 Project/Audio/ 路径兜底删除', 
   assert.ok(doc.tracks.every((t) => t.type !== 1), '音频轨同步移除');
 });
 
-test('detectVpr: ZIP 无 sequence.json 且无可删大文件 → 不支持', async () => {
+test('detectVpr: ZIP 无 sequence.json 且无音频 → 不支持', async () => {
   const zip = buildVpr({ noSeq: true, extra: { 'readme.txt': 'tiny' } });
   const info = await detectVpr(makeFile(zip, 'nothing.vprx'));
   assert.equal(info.supported, false);

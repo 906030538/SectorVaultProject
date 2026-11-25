@@ -298,7 +298,7 @@ async function fileChange(
   file: File,
   scheme: EditorFile['scheme'],
   password?: string,
-  vprMode?: 'vpr' | 'strip-large',
+  vprMode?: 'vpr' | 'strip-audio',
 ): Promise<FileChange> {
   let upload = file;
   if (vprMode) {

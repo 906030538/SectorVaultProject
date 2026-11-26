@@ -277,6 +277,42 @@ export function prettyXml(text: string): string {
   return out.join('\n');
 }
 
+/**
+ * 按顶层 JSON 对象切分文本（跳过字符串内的花括号）。
+ * svp 实际存在多种多文档形态：NUL 分隔多文档、甚至无分隔符直接拼接
+ * （utaformatix3 PR #211 实证：version 153+134+134 三份 JSON 相连）。
+ * 因此不用字面 NUL split（无分隔形态会炸），统一走大括号深度切分，兼容全部形态。
+ */
+function splitTopLevelJsonObjects(text: string): string[] {
+  const objects: string[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+    } else if (char === '{') {
+      if (depth === 0) start = index;
+      depth += 1;
+    } else if (char === '}') {
+      depth -= 1;
+      if (depth === 0 && start >= 0) {
+        objects.push(text.slice(start, index + 1));
+        start = -1;
+      }
+    }
+  }
+  return objects;
+}
+
 /** 按方案产出可写入仓库的内容 */
 export async function processFile(
   file: File,
@@ -286,11 +322,21 @@ export async function processFile(
   const bytes = await readFileBytes(file);
 
   if (scheme === 'format') {
-    // 部分工程文件（svp 等）末尾带 NUL 填充字节：解析前去除，否则 JSON.parse 失败
-    const text = new TextDecoder().decode(bytes).replace(/\0+$/, '');
+    const text = new TextDecoder().decode(bytes);
     const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
-    // svp 与 json 同为 JSON 文本，按 JSON 可读打印；其余（xml）走折行缩进
-    const pretty = ext === 'json' || ext === 'svp' ? prettyJson(text) : prettyXml(text);
+    if (ext === 'svp') {
+      // svp 可含多版本 JSON 副本（NUL 分隔或直接拼接）：按顶层对象切分后逐份格式化，
+      // 再以 NUL 拼接还原（保留编辑器的多文档结构；末尾补 NUL 与编辑器写出形态一致）
+      const docs = splitTopLevelJsonObjects(text);
+      if (docs.length === 0) {
+        // 无有效 JSON：按单文档原样尝试（让 prettyJson 抛出明确错误）
+        return { content: prettyJson(text.replace(/\0+$/, '')), encoding: 'utf-8' };
+      }
+      const prettyDocs = docs.map((doc) => JSON.stringify(JSON.parse(doc), null, 2));
+      return { content: `${prettyDocs.join('\u0000')}\u0000`, encoding: 'utf-8' };
+    }
+    // json 同为 JSON 文本，按 JSON 可读打印；其余（xml）走折行缩进
+    const pretty = ext === 'json' ? prettyJson(text.replace(/\0+$/, '')) : prettyXml(text);
     return { content: pretty, encoding: 'utf-8' };
   }
 

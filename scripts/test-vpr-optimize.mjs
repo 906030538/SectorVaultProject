@@ -192,6 +192,68 @@ test('fileChange 等价链：优化后 File 走 processFile(raw) 产物即优化
   assert.ok(out.tracks.every((t) => t.type !== 1), '上传产物内无音频轨');
 });
 
+// ---- svp format：多文档分别格式化 + NUL 拼接 ----
+
+test('processFile(format): 单文档 svp + 尾部 NUL → pretty + 尾部 NUL', async () => {
+  const { processFile } = await import('@/lib/editor/files');
+  const raw = JSON.stringify({ version: { major: 153 }, time: {}, tracks: [] }) + '\u0000';
+  const processed = await processFile(makeFile(strToU8(raw), 'song.svp'), 'format');
+  assert.equal(processed.encoding, 'utf-8');
+  assert.ok(processed.content.endsWith('\u0000'), '末尾保留 NUL');
+  const docs = processed.content.split('\u0000').filter(Boolean);
+  assert.equal(docs.length, 1);
+  const doc = JSON.parse(docs[0]);
+  assert.equal(doc.version.major, 153);
+  assert.ok(docs[0].includes('\n  '), 'pretty 缩进生效');
+});
+
+test('processFile(format): 多文档 NUL 分隔 → 逐份格式化 NUL 拼接', async () => {
+  const { processFile } = await import('@/lib/editor/files');
+  const d1 = JSON.stringify({ version: { major: 153 }, noteGroups: 1 });
+  const d2 = JSON.stringify({ version: { major: 134 }, noteGroups: 1 });
+  const raw = d1 + '\u0000' + d2 + '\u0000';
+  const processed = await processFile(makeFile(strToU8(raw), 'multi.svp'), 'format');
+  const docs = processed.content.split('\u0000').filter(Boolean);
+  assert.equal(docs.length, 2, '两份文档都保留');
+  assert.equal(JSON.parse(docs[0]).version.major, 153);
+  assert.equal(JSON.parse(docs[1]).version.major, 134);
+  assert.ok(processed.content.endsWith('\u0000'));
+  // 版本顺序不乱
+  assert.ok(processed.content.indexOf('153') < processed.content.indexOf('134'), '文档顺序保持');
+});
+
+test('processFile(format): 多文档无分隔直接拼接 → 同样逐份格式化（规范化出 NUL）', async () => {
+  const { processFile } = await import('@/lib/editor/files');
+  const d1 = JSON.stringify({ version: { major: 153 } });
+  const d2 = JSON.stringify({ version: { major: 134 } });
+  const raw = d1 + d2; // 无分隔符（utaformatix3 PR #211 真实形态）
+  const processed = await processFile(makeFile(strToU8(raw), 'concat.svp'), 'format');
+  const docs = processed.content.split('\u0000').filter(Boolean);
+  assert.equal(docs.length, 2, 'brace-depth 切出两份');
+  assert.equal(JSON.parse(docs[0]).version.major, 153);
+  assert.equal(JSON.parse(docs[1]).version.major, 134);
+});
+
+test('processFile(format): 字符串内花括号不干扰切分', async () => {
+  const { processFile } = await import('@/lib/editor/files');
+  const doc1 = { version: { major: 130 }, lyric: '歌詞{あり}' };
+  const doc2 = { version: { major: 120 }, path: 'C:\\{weird}\\x' };
+  const raw = JSON.stringify(doc1) + '\u0000' + JSON.stringify(doc2) + '\u0000';
+  const processed = await processFile(makeFile(strToU8(raw), 'braces.svp'), 'format');
+  const docs = processed.content.split('\u0000').filter(Boolean);
+  assert.equal(docs.length, 2, '字符串内 {} 不是文档边界');
+  assert.equal(JSON.parse(docs[0]).lyric, '歌詞{あり}');
+  assert.equal(JSON.parse(docs[1]).path, 'C:\\{weird}\\x');
+});
+
+test('processFile(format): .json 不受多文档逻辑影响（单文档 pretty 无 NUL）', async () => {
+  const { processFile } = await import('@/lib/editor/files');
+  const raw = JSON.stringify({ hello: 'world' }) + '\u0000';
+  const processed = await processFile(makeFile(strToU8(raw), 'data.json'), 'format');
+  assert.ok(!processed.content.includes('\u0000'), 'json 产物无 NUL');
+  assert.equal(JSON.parse(processed.content).hello, 'world');
+});
+
 let failed = 0;
 for (const [name, fn] of cases) {
   try {

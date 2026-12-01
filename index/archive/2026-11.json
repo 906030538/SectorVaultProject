@@ -27,6 +27,33 @@
       "languages": [
         "zh"
       ]
+    },
+    {
+      "slug": "261118这是你扔给我的花朵",
+      "owner": "espkaiser",
+      "repo": "svp-esp",
+      "platform": "gitee",
+      "type": "project",
+      "title": "ROSE-这是你扔给我的花朵",
+      "submittedAt": "2026-11-18T12:27:27.745Z",
+      "publishedAt": "2026-11-18T12:27:27.745Z",
+      "cover": "ROSE.png",
+      "author": "EspKaiser",
+      "email": "speranza@espkaiser.cn",
+      "license": "CC-BY-SA-4.0",
+      "paramState": "tuned",
+      "songs": [
+        "这是你扔给我的花朵"
+      ],
+      "engines": [
+        "Synthesizer V 2"
+      ],
+      "voicebanks": [
+        "ROSE"
+      ],
+      "languages": [
+        "zh"
+      ]
     }
   ],
   "users": []

@@ -1,6 +1,33 @@
 {
   "submissions": [
     {
+      "slug": "261118这是你扔给我的花朵",
+      "owner": "espkaiser",
+      "repo": "svp-esp",
+      "platform": "gitee",
+      "type": "project",
+      "title": "ROSE-这是你扔给我的花朵",
+      "submittedAt": "2026-11-18T12:27:27.745Z",
+      "publishedAt": "2026-11-18T12:27:27.745Z",
+      "cover": "ROSE.png",
+      "author": "EspKaiser",
+      "email": "speranza@espkaiser.cn",
+      "license": "CC-BY-SA-4.0",
+      "paramState": "tuned",
+      "songs": [
+        "这是你扔给我的花朵"
+      ],
+      "engines": [
+        "Synthesizer V 2"
+      ],
+      "voicebanks": [
+        "ROSE"
+      ],
+      "languages": [
+        "zh"
+      ]
+    },
+    {
       "slug": "261107林中小鸟",
       "owner": "espkaiser",
       "repo": "svp-esp",
@@ -1450,12 +1477,19 @@
     {
       "file": "2026-11.json",
       "byType": {
-        "project": 1,
+        "project": 2,
         "article": 0
       }
     },
     {
       "file": "2026-12.json",
+      "byType": {
+        "project": 0,
+        "article": 0
+      }
+    },
+    {
+      "file": "2027-01.json",
       "byType": {
         "project": 0,
         "article": 0

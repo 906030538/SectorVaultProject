@@ -8,7 +8,7 @@
     "dev": "astro dev",
     "dev:hash": "PUBLIC_SVP_ROUTER=hash astro dev",
     "dev:static": "PUBLIC_SVP_ROUTER=static astro dev",
-    "build": "PUBLIC_SVP_ROUTER=path astro build",
+    "build": "astro build",
     "build:path": "PUBLIC_SVP_ROUTER=path astro build",
     "build:hash": "PUBLIC_SVP_ROUTER=hash ASTRO_BASE=toy/svp/ astro build",
     "build:static": "PUBLIC_SVP_ROUTER=static astro build",

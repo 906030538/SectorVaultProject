@@ -5,7 +5,7 @@
   // 本文件优先级高于控制台的「函数文件路径」设置）
   "entry": "./esa/entry.js",
   "installCommand": "npm install",
-  "buildCommand": "npm run build:hash",
+  "buildCommand": "npm run build:path",
   "assets": {
     "directory": "./dist",
     // hash 构建（build:hash）下整站收敛为 index.html 单页（# 路由，不依赖任何回退）；

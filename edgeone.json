@@ -1,12 +1,30 @@
 {
-  "buildCommand": "npm run build:hash",
+  "buildCommand": "npm run build:path",
   "outputDirectory": "dist",
   "rewrites": [
-    { "source": "/view", "destination": "/404.html" },
-    { "source": "/view/*", "destination": "/404.html" },
-    { "source": "/user", "destination": "/404.html" },
-    { "source": "/user/*", "destination": "/404.html" },
-    { "source": "/edit", "destination": "/404.html" },
-    { "source": "/edit/*", "destination": "/404.html" }
+    {
+      "source": "/view",
+      "destination": "/404.html"
+    },
+    {
+      "source": "/view/*",
+      "destination": "/404.html"
+    },
+    {
+      "source": "/user",
+      "destination": "/404.html"
+    },
+    {
+      "source": "/user/*",
+      "destination": "/404.html"
+    },
+    {
+      "source": "/edit",
+      "destination": "/404.html"
+    },
+    {
+      "source": "/edit/*",
+      "destination": "/404.html"
+    }
   ]
 }

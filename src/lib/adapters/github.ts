@@ -230,7 +230,7 @@ export class GitHubAdapter implements GitPlatformAdapter {
       per_page: 100,
     });
     return (Array.isArray(data) ? data : []).map((c) => ({
-      id: c.id,
+      id: Number(c.id),
       author: c.user?.login,
       authorUrl: c.user?.html_url,
       avatarUrl: c.user?.avatar_url ?? undefined,
@@ -254,7 +254,7 @@ export class GitHubAdapter implements GitPlatformAdapter {
       body,
     });
     return {
-      id: data.id,
+      id: Number(data.id),
       author: data.user?.login,
       authorUrl: data.user?.html_url,
       avatarUrl: data.user?.avatar_url ?? undefined,

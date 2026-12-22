@@ -108,6 +108,8 @@ const zhHant: Record<MessageKey, string> = {
   'detail.password': '密碼',
   'detail.encrypted': '加密',
   'detail.decrypted': '已解密',
+  'detail.play': '▶ 試聽',
+  'detail.unplayable': '壓縮包內沒有可試聽的工程文件',
   'detail.compressed': '壓縮',
   'detail.attachments': '附件',
   'detail.interactions': '互動記錄',

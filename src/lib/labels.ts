@@ -73,6 +73,8 @@ export function buildDetailLabels(locale: Locale): DetailLabels {
     password: t(locale, 'detail.password'),
     encrypted: t(locale, 'detail.encrypted'),
     decrypted: t(locale, 'detail.decrypted'),
+    play: t(locale, 'detail.play'),
+    unplayable: t(locale, 'detail.unplayable'),
     compressed: t(locale, 'detail.compressed'),
     attachments: t(locale, 'detail.attachments'),
     interactions: t(locale, 'detail.interactions'),

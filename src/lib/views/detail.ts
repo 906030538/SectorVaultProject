@@ -108,6 +108,9 @@ export interface DetailLabels {
   encrypted: string;
   decrypted: string;
   compressed: string;
+  /** 工程文件试听按钮（内嵌播放器） */
+  play: string;
+  unplayable: string;
   attachments: string;
   interactions: string;
   like: string;
@@ -289,6 +292,91 @@ function saveBlob(blob: Blob, filename: string): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 2000);
 }
 
+/** 可试听的工程文件扩展名（内嵌播放器支持范围；zip 内条目同名匹配） */
+const PLAYABLE_EXT = new Set(['svp', 's5p', 'ust', 'ustx', 'vpr', 'vsq', 'vsqx', 'ccs', 'tssln', 'ppsf']);
+function isPlayableName(name: string): boolean {
+  const ext = name.split('.').pop()?.toLowerCase() ?? '';
+  return PLAYABLE_EXT.has(ext);
+}
+
+/** 拉取工程文件字节到内存（不解压落盘）：返回 zip 内全部条目或单文件本身 */
+async function fetchProjectBytes(
+  init: DetailInit,
+  platform: Platform,
+  baseDir: string,
+  file: ProjectFile,
+  password?: string,
+): Promise<{ name: string; bytes: Uint8Array }[]> {
+  const { user, repo } = init;
+  const url = (await getAdapterAsync(platform)).rawUrl(user, repo, `${baseDir}/${storedProjectFileName(file)}`);
+  const response = await fetch(url, { referrerPolicy: 'no-referrer' });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  if (!file.compressed && !file.encrypted) return [{ name: file.name, bytes }];
+  if (file.encrypted) {
+    const { ZipReader, Uint8ArrayReader, Uint8ArrayWriter } = await import('@zip.js/zip.js');
+    const reader = new ZipReader(new Uint8ArrayReader(bytes), { password });
+    const out: { name: string; bytes: Uint8Array }[] = [];
+    for (const entry of await reader.getEntries()) {
+      if (entry.directory) continue;
+      out.push({ name: entry.filename, bytes: await entry.getData(new Uint8ArrayWriter(), { password }) });
+    }
+    await reader.close();
+    return out;
+  }
+  const unzipped = unzipSync(bytes);
+  return Object.entries(unzipped).map(([name, data]) => ({ name, bytes: data }));
+}
+
+/** 内嵌播放器单例（首次点击懒加载 /svp-player/embed.js） */
+type SvpPlayerLike = {
+  load(bytes: Uint8Array, name: string): Promise<void>;
+  show(): void;
+  hide(): void;
+};
+let playerPromise: Promise<SvpPlayerLike> | null = null;
+function ensurePlayer(): Promise<SvpPlayerLike> {
+  playerPromise ??= (async () => {
+    // 变量路径 import：TS 不做字面量模块解析（产物在 public/，无类型声明）
+    const PLAYER_URL = '/svp-player/embed.js';
+    const mod = (await import(/* @vite-ignore */ PLAYER_URL)) as { mountSvpPlayer: () => Promise<SvpPlayerLike> };
+    return mod.mountSvpPlayer();
+  })();
+  return playerPromise;
+}
+
+/** 试听入口：拉字节 → 弹播放器 → 加载（zip 取第一个可播放条目） */
+function playProjectFile(
+  init: DetailInit,
+  platform: Platform,
+  baseDir: string,
+  file: ProjectFile,
+  status: HTMLElement,
+  btn: HTMLElement,
+  password?: string,
+): void {
+  btn.setAttribute('disabled', '');
+  status.textContent = '…';
+  void (async () => {
+    try {
+      const entries = await fetchProjectBytes(init, platform, baseDir, file, password);
+      const target = file.compressed || file.encrypted ? entries.find((e) => isPlayableName(e.name)) : entries[0];
+      if (!target) throw new Error(labelsOf(init).unplayable);
+      const player = await ensurePlayer();
+      player.show();
+      await player.load(target.bytes, target.name);
+      status.textContent = '';
+    } catch (error) {
+      status.textContent = error instanceof Error ? error.message : labelsOf(init).loadError;
+    } finally {
+      btn.removeAttribute('disabled');
+    }
+  })();
+}
+function labelsOf(init: DetailInit): DetailLabels {
+  return init.labels;
+}
+
 async function downloadProjectFile(
   init: DetailInit,
   platform: Platform,
@@ -391,6 +479,19 @@ function renderFiles(
       // 已验证的加密文件复用记住的密码，普通文件密码留空
       link.addEventListener('click', () => startDownload(link, verifiedPassword));
       li.appendChild(link);
+      // 可试听文件：行尾试听按钮（内嵌播放器弹层；不触发下载点击）
+      if (isPlayableName(file.name) || file.compressed || file.encrypted) {
+        const play = document.createElement('button');
+        play.type = 'button';
+        play.className = 'btn btn-ghost shrink-0 cursor-pointer';
+        play.dataset.action = 'play-file';
+        play.textContent = labels.play;
+        play.addEventListener('click', (e) => {
+          e.stopPropagation();
+          playProjectFile(init, platform, baseDir, file, status, play, verifiedPassword);
+        });
+        li.appendChild(play);
+      }
       li.appendChild(status);
     };
 
@@ -992,6 +1093,9 @@ async function findEntryFromRepo(
 export async function initDetail(init: DetailInit): Promise<void> {
   const { slug, locale, labels, els } = init;
   let { user, repo } = init;
+
+  // SPA 路由重进详情：收起上一次打开的试听弹层（播放器单例复用，弹层挂 body 不随路由卸载）
+  if (playerPromise) void playerPromise.then((p) => p.hide()).catch(() => {});
 
   // 词包预热：与内容 API 请求并行加载，正文/评论渲染时通常已就绪
   warmupSensitive();

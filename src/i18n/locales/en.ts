@@ -108,6 +108,8 @@ const en: Record<MessageKey, string> = {
   'detail.password': 'Password',
   'detail.encrypted': 'Encrypted',
   'detail.decrypted': 'Decrypted',
+  'detail.play': '▶ Preview',
+  'detail.unplayable': 'No playable project file in this archive',
   'detail.compressed': 'Compressed',
   'detail.attachments': 'Attachments',
   'detail.interactions': 'Interactions',

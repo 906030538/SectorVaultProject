@@ -106,6 +106,8 @@ const zhHans = {
   'detail.password': '密码',
   'detail.encrypted': '加密',
   'detail.decrypted': '已解密',
+  'detail.play': '▶ 试听',
+  'detail.unplayable': '压缩包内没有可试听的工程文件',
   'detail.compressed': '压缩',
   'detail.attachments': '附件',
   'detail.interactions': '互动记录',

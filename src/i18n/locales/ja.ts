@@ -108,6 +108,8 @@ const ja: Record<MessageKey, string> = {
   'detail.password': 'パスワード',
   'detail.encrypted': '暗号化',
   'detail.decrypted': '解読済み',
+  'detail.play': '▶ 試聴',
+  'detail.unplayable': '試聴可能なプロジェクトファイルがありません',
   'detail.compressed': '圧縮',
   'detail.attachments': '添付ファイル',
   'detail.interactions': 'リアクション',

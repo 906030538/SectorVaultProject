@@ -6,7 +6,7 @@ import LanguageSwitcher from "@/components/LanguageSwitcher.astro";
 import ThemeToggle from "@/components/ThemeToggle.astro";
 import LineSwitcher from "@/components/LineSwitcher.astro";
 import logoSmallUrl from "../../logo-small.svg?url";
-import { clearLocationQuery, currentRoute, routeHref } from "@/lib/router";
+import { clearLocationQuery, currentRoute, routeHref, HASH_ROUTER } from "@/lib/router";
 
 interface Props {
   locale: Locale;
@@ -18,12 +18,14 @@ const path = Astro.url.pathname;
 const navItems: {
   key: MessageKey;
   href: string;
-  fold: 460 | 560 | 700 | 800 | 900;
+  fold: 460 | 560 | 700 | 800 | 850 | 900;
 }[] = [
   { key: "nav.projects", href: routeHref("/project"), fold: 460 },
   { key: "nav.articles", href: routeHref("/article"), fold: 560 },
   { key: "nav.discussions", href: routeHref("/discussions"), fold: 700 },
   { key: "nav.faq", href: routeHref("/faq"), fold: 800 },
+  // 播放器为独立整页（非 SPA 路由）：hash 单页构建无此页，仅 path 模式显示
+  ...(HASH_ROUTER ? [] : [{ key: "nav.player" as MessageKey, href: routeHref("/player"), fold: 850 as const }]),
   { key: "nav.about", href: routeHref("/about"), fold: 900 },
 ];
 
@@ -205,7 +207,7 @@ function isActive(href: string): boolean {
   import { getLineSources, getStoredLine } from "@/lib/index/sources";
   import { t } from "@/i18n";
   import { setAvatar } from "@/lib/ui";
-  import { clearLocationQuery, currentRoute, routeHref } from "@/lib/router";
+  import { clearLocationQuery, currentRoute, routeHref, HASH_ROUTER } from "@/lib/router";
   import { SUPPORTED_PLATFORMS } from "@/config";
   import type { Platform } from "@/types";
 

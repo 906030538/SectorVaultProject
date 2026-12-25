@@ -5,6 +5,7 @@ const en: Record<MessageKey, string> = {
   'nav.articles': 'Articles',
   'nav.discussions': 'Discussions',
   'nav.faq': 'FAQ',
+  'nav.player': 'Player',
   'nav.feedback': 'Feedback',
   'nav.about': 'About',
   'nav.login': 'Sign in',
@@ -182,6 +183,7 @@ const en: Record<MessageKey, string> = {
   'discussions.commentsTitle': 'Replies',
 
   'faq.title': 'FAQ',
+  'player.title': 'Synth Vocal Project Player',
   'faq.description': 'The following content is served from the main-site repository wiki.',
   'faq.viewSource': 'View wiki source',
   'faq.loadError': 'Failed to load wiki content',

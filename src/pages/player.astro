@@ -1,0 +1,23 @@
+---
+/**
+ * 播放器独立页（/player）：整页加载（不走 SPA 路由——与详情页试听弹层的
+ * modal 形态分属不同 document，id 不并存）。embed 页面模式：整页拖拽 +
+ * 「📂 打开」按钮；播放器引擎（含全部解析器 ~1.7MB）懒加载。
+ */
+import BaseLayout from '@/layouts/BaseLayout.astro';
+---
+
+<BaseLayout titleKey="player.title">
+  <div class="mx-auto max-w-5xl px-4 py-6">
+    <div data-role="player-host"></div>
+  </div>
+</BaseLayout>
+
+<script>
+  // 绝对 URL + vite-ignore：public/ 产物不走 vite 模块管线（dev 下相对路径会被加 ?import 导致 500）
+  const PLAYER_URL = new URL('/svp-player/embed.js', location.origin).href;
+  const host = document.querySelector<HTMLElement>('[data-role="player-host"]');
+  if (host) {
+    void import(/* @vite-ignore */ PLAYER_URL).then((m) => m.mountSvpPlayer({ host }));
+  }
+</script>

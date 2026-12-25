@@ -5,6 +5,7 @@ const zhHant: Record<MessageKey, string> = {
   'nav.articles': '專欄',
   'nav.discussions': '討論',
   'nav.faq': '常見問題',
+  'nav.player': '播放器',
   'nav.feedback': '問題反饋',
   'nav.about': '網站介紹',
   'nav.login': '登入',
@@ -181,6 +182,7 @@ const zhHant: Record<MessageKey, string> = {
   'discussions.commentsTitle': '回覆',
 
   'faq.title': '常見問題',
+  'player.title': '合成歌聲工程播放器',
   'faq.description': '以下內容來自主站點倉庫的 Wiki。',
   'faq.viewSource': '前往 Wiki 源頁面',
   'faq.loadError': 'Wiki 內容載入失敗',

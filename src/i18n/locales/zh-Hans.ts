@@ -3,6 +3,7 @@ const zhHans = {
   'nav.articles': '专栏',
   'nav.discussions': '讨论',
   'nav.faq': '常见问题',
+  'nav.player': '播放器',
   'nav.feedback': '问题反馈',
   'nav.about': '网站介绍',
   'nav.login': '登录',
@@ -179,6 +180,7 @@ const zhHans = {
   'discussions.commentsTitle': '回复',
 
   'faq.title': '常见问题',
+  'player.title': '合成歌声工程播放器',
   'faq.description': '以下内容来自主站点仓库的 Wiki。',
   'faq.viewSource': '前往 Wiki 源页面',
   'faq.loadError': 'Wiki 内容加载失败',

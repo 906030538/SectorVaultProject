@@ -5,6 +5,7 @@ const ja: Record<MessageKey, string> = {
   'nav.articles': 'コラム',
   'nav.discussions': 'ディスカッション',
   'nav.faq': 'よくある質問',
+  'nav.player': 'プレーヤー',
   'nav.feedback': 'フィードバック',
   'nav.about': 'サイト紹介',
   'nav.login': 'ログイン',
@@ -182,6 +183,7 @@ const ja: Record<MessageKey, string> = {
   'discussions.commentsTitle': '返信',
 
   'faq.title': 'よくある質問',
+  'player.title': '合成歌声プロジェクトプレーヤー',
   'faq.description': '以下の内容はメインサイトリポジトリの Wiki から表示されています。',
   'faq.viewSource': 'Wiki のソースへ',
   'faq.loadError': 'Wiki の読み込みに失敗しました',

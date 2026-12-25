@@ -2,6 +2,7 @@ import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { unzipSync } from 'fflate';
 import { getAdapterAsync } from '@/lib/adapters/lazy';
+import { contentsApiUrl, filePageUrl, rawFileUrl } from '@/lib/remote-url';
 import { renderBlockedBox, screenContent, warmupSensitive } from '@/lib/sensitive/gate';
 import { LICENSE_OPTIONS, licenseLinks, licenseSummary } from '@/config';
 import {
@@ -299,6 +300,80 @@ function isPlayableName(name: string): boolean {
   return PLAYABLE_EXT.has(ext);
 }
 
+/** 工程文件自动获取途径全部失败（携带源仓库文件页链接，提示区渲染兜底入口） */
+class FileFetchError extends Error {
+  constructor(
+    message: string,
+    readonly filePage: string,
+  ) {
+    super(message);
+    this.name = 'FileFetchError';
+  }
+}
+
+function decodeBase64Bytes(base64: string): Uint8Array {
+  const bin = atob(base64.replace(/\s/g, ''));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+/**
+ * 拉取文件字节，三步兜底：
+ * 1. raw 直链（匿名、无 API 配额）；
+ * 2. contents API（base64）——raw 响应链缺 CORS 头时回退（gitee raw 为 302
+ *    签名跳转、atomgit raw 为反爬壳，浏览器 fetch 均被拦；API 域带 CORS 头）；
+ * 3. 均不可用（含文件过大平台不下发 content）→ 抛 FileFetchError，
+ *    由调用方在提示里给出源仓库文件页链接，交由用户在源站下载。
+ */
+async function fetchFileBytes(
+  platform: Platform,
+  user: string,
+  repo: string,
+  path: string,
+  loadError: string,
+): Promise<Uint8Array> {
+  const filePage = filePageUrl(platform, user, repo, path);
+  try {
+    // gitee raw 有 Referer 防盗链：下载请求不发送 Referer
+    const response = await fetch(rawFileUrl(platform, user, repo, path), { referrerPolicy: 'no-referrer' });
+    if (response.ok) return new Uint8Array(await response.arrayBuffer());
+  } catch {
+    /* CORS / 网络层失败 → 尝试 API */
+  }
+  try {
+    const response = await fetch(contentsApiUrl(platform, user, repo, path), {
+      headers: { Accept: 'application/json' },
+    });
+    if (response.ok) {
+      const data = (await response.json()) as { type?: string; encoding?: string; content?: string };
+      if (data.type === 'file' && data.encoding === 'base64' && data.content) {
+        return decodeBase64Bytes(data.content);
+      }
+    }
+  } catch {
+    /* API 途径失败 → 兜底 */
+  }
+  throw new FileFetchError(loadError, filePage);
+}
+
+/** 文件操作失败提示：自动获取全部失败时附带「跳转源仓库」文件页链接 */
+function showFileError(status: HTMLElement, error: unknown, labels: DetailLabels): void {
+  status.textContent = '';
+  if (error instanceof FileFetchError) {
+    status.append(`${error.message} · `);
+    const link = document.createElement('a');
+    link.href = error.filePage;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.className = 'text-emerald-600 hover:underline dark:text-emerald-400';
+    link.textContent = labels.sourceRepo;
+    status.appendChild(link);
+    return;
+  }
+  status.textContent = error instanceof Error ? error.message : labels.loadError;
+}
+
 /** 拉取工程文件字节到内存（不解压落盘）：返回 zip 内全部条目或单文件本身 */
 async function fetchProjectBytes(
   init: DetailInit,
@@ -308,10 +383,13 @@ async function fetchProjectBytes(
   password?: string,
 ): Promise<{ name: string; bytes: Uint8Array }[]> {
   const { user, repo } = init;
-  const url = (await getAdapterAsync(platform)).rawUrl(user, repo, `${baseDir}/${storedProjectFileName(file)}`);
-  const response = await fetch(url, { referrerPolicy: 'no-referrer' });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  const bytes = await fetchFileBytes(
+    platform,
+    user,
+    repo,
+    `${baseDir}/${storedProjectFileName(file)}`,
+    labelsOf(init).loadError,
+  );
   if (!file.compressed && !file.encrypted) return [{ name: file.name, bytes }];
   if (file.encrypted) {
     const { ZipReader, Uint8ArrayReader, Uint8ArrayWriter } = await import('@zip.js/zip.js');
@@ -367,7 +445,7 @@ function playProjectFile(
       await player.load(target.bytes, target.name);
       status.textContent = '';
     } catch (error) {
-      status.textContent = error instanceof Error ? error.message : labelsOf(init).loadError;
+      showFileError(status, error, labelsOf(init));
     } finally {
       btn.removeAttribute('disabled');
     }
@@ -386,11 +464,13 @@ async function downloadProjectFile(
 ): Promise<void> {
   const { user, repo } = init;
   // 物理存储名：压缩/加密文件带 .zip 后缀（显示名保持原名）
-  const url = (await getAdapterAsync(platform)).rawUrl(user, repo, `${baseDir}/${storedProjectFileName(file)}`);
-  // gitee raw 有 Referer 防盗链：下载请求不发送 Referer
-  const response = await fetch(url, { referrerPolicy: 'no-referrer' });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const bytes = new Uint8Array(await response.arrayBuffer());
+  const bytes = await fetchFileBytes(
+    platform,
+    user,
+    repo,
+    `${baseDir}/${storedProjectFileName(file)}`,
+    labelsOf(init).loadError,
+  );
 
   if (!file.compressed && !file.encrypted) {
     saveBlob(new Blob([bytes as BlobPart]), file.name);
@@ -446,7 +526,7 @@ function renderFiles(
           await downloadProjectFile(init, platform, baseDir, file, password);
           status.textContent = '';
         } catch (error) {
-          status.textContent = error instanceof Error ? error.message : labels.loadError;
+          showFileError(status, error, labels);
         } finally {
           btn.removeAttribute('disabled');
         }

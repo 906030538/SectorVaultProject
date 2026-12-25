@@ -11,9 +11,11 @@ interface Props {
   title?: string;
   /** 纯文案标题：随语言偏好由客户端重译 */
   titleKey?: MessageKey;
+  /** 宽屏模式：解除 main 的 max-w-6xl 限宽（播放器等整页工具页用） */
+  wide?: boolean;
 }
 
-const { title, titleKey } = Astro.props;
+const { title, titleKey, wide = false } = Astro.props;
 const locale = DEFAULT_LOCALE;
 const baseTitle = titleKey ? t(locale, titleKey) : title;
 const pageTitle = baseTitle ? `${baseTitle} - ${SITE_NAME}` : SITE_NAME;
@@ -56,7 +58,7 @@ const pageTitle = baseTitle ? `${baseTitle} - ${SITE_NAME}` : SITE_NAME;
   </head>
   <body class="flex min-h-screen flex-col">
     <Header locale={locale} />
-    <main class="mx-auto w-full max-w-6xl flex-1 px-4 py-8">
+    <main class:list={["mx-auto w-full flex-1 px-4 py-8", !wide && "max-w-6xl"]}>
       <slot />
     </main>
     <Footer locale={locale} />

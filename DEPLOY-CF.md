@@ -13,6 +13,7 @@ functions/
   gh-oauth/[[path]].ts     # POST /gh-oauth/device/code、/gh-oauth/access_token → github.com/login/*
   oauth/env.ts             # GET /oauth/env：下发各平台 clientId
   oauth/[platform]/token.ts # POST /oauth/{gitee|atomgit}/token：token 交换代理
+  api/video-info.ts         # GET /api/video-info：读取 B 站 / YouTube 视频信息（编辑器「读取信息」）
 public/
   _routes.json             # Functions 生效路径（上述前缀 + 裸路径）
 public/deployment.json   # 索引源与 OAuth 配置
@@ -50,14 +51,37 @@ public/deployment.json   # 索引源与 OAuth 配置
    - GitHub 设备流走 `/gh-oauth/*`（client_id = App ID）；GitHub OAuth 网页流 token 交换走 `POST /oauth/github/token`（服务端注入 secret）；
    - Gitee / AtomGit 的 token 交换走 `POST /oauth/{platform}/token`（Functions 注入 secret 后转发上游）；
    - 本地开发在仓库根放 `.dev.vars`（已被 .gitignore 排除）写入同名变量；
-4. 若使用回调式 OAuth（`/login/github`），GitHub App 的回调地址填 `https://<域名>/login/github`；
+4. 视频信息缓存（可选，建议开启）——Pages → Settings → Bindings → Add → **KV namespace binding**：
+
+   | 变量名      | KV namespace              | 用途                                                         |
+   | ----------- | ------------------------- | ------------------------------------------------------------ |
+   | `svp_video` | `svp_video`（没有就新建） | `/api/video-info` 的结果缓存，同一条视频一天内只向 B 站请求一次 |
+
+   不绑定也能用，只是每次点击「读取信息」都会请求上游；
+5. 若使用回调式 OAuth（`/login/github`），GitHub App 的回调地址填 `https://<域名>/login/github`；
    Gitee / AtomGit 应用的回调地址填 `https://<域名>/login/{platform}`。
+
+## 视频信息读取接口（`/api/video-info`）
+
+投稿编辑器「视频站链接」每一行的「读取信息」按钮调用本接口，把视频的标题、简介、标签
+填进空着的表单字段。只读取公开信息，不使用任何账号凭据。
+
+- `GET /api/video-info?url=<视频链接>`：接受 `bilibili.com/video/BV…` 或 `/video/av…` 链接、`b23.tv`
+  短链、单独的 BV 号 / AV 号（如 `BV1GJ411x7h7`、`av170001`），以及夹着编号或链接的分享文本；
+  YouTube 支持 `watch` / `youtu.be` / `shorts` / `embed` / `live` 链接。返回的 `id` 统一为 BV 号；
+- B 站会拦截 Cloudflare 标准请求附带的标识头（2026-12-28 东京节点实测返回 412），
+  接口在标准请求拿不到数据时自动改用 TCP 直连（`cloudflare:sockets`）；
+- 版权类视频（如唱片公司上传的 MV）在海外出口不可见，返回 `404 video_not_found`，
+  前端提示手动填写；投稿人自己上传的视频不受影响；
+- 需要写进 `public/_routes.json` 的 `include`（已加），否则 Cloudflare 不会对该路径启用 Functions。
 
 ## 本地验证
 
 ```bash
 npm run build
 npx wrangler pages dev dist
+# 带上 KV 绑定，验证视频信息缓存（第二次请求 cached 应为 true）
+npx wrangler pages dev dist --kv svp_video
 ```
 
 `wrangler pages dev` 会自动编译当前目录下的 `functions/`（无需 `--functions` 参数），

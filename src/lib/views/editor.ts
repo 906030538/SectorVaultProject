@@ -30,6 +30,7 @@ import {
 } from '@/lib/editor/pipeline';
 import { findEntry } from '@/lib/index/loader';
 import { getLineSources } from '@/lib/index/sources';
+import { fetchVideoInfo } from '@/lib/video-info';
 import type { ParamStatus, Platform, ReleaseAsset, SubmissionEntry, SubmissionType } from '@/types';
 
 export interface EditorLabels {
@@ -44,6 +45,14 @@ export interface EditorLabels {
   add: string;
   remove: string;
   limitHint: string;
+  /** 「视频站链接」每一行的读取信息按钮及其提示 */
+  videoFetch: string;
+  videoFetching: string;
+  videoFilledPrefix: string;
+  videoNothingToFill: string;
+  videoInvalid: string;
+  videoNotFound: string;
+  videoUnavailable: string;
   params: string;
   cover: string;
   coverChoose: string;
@@ -134,6 +143,16 @@ export interface EditorConfig {
 type ListKind = 'videos' | 'tracks' | 'engines' | 'voicebanks' | 'songLanguages';
 const LIST_KINDS: ListKind[] = ['videos', 'tracks', 'engines', 'voicebanks', 'songLanguages'];
 
+type VideoStatusTone = 'pending' | 'ok' | 'error';
+
+/** 「视频站链接」每一行的「读取信息」：读取与填入的逻辑由编辑器主体提供 */
+interface VideoFetchHook {
+  run: (
+    link: string,
+    report: (message: string, tone: VideoStatusTone) => void,
+  ) => Promise<void>;
+}
+
 interface EditorState {
   user: string;
   repo: string;
@@ -195,12 +214,28 @@ function renderListInput(
   label: string,
   labels: EditorLabels,
   state: EditorState,
+  video?: VideoFetchHook,
 ): HTMLElement {
   const box = el('div', 'flex flex-col gap-1');
   box.setAttribute('data-role', `list-${kind}`);
   box.appendChild(el('label', 'text-xs text-slate-500', label));
   const rows = el('div', 'flex flex-col gap-1');
   box.appendChild(rows);
+
+  // 读取视频信息的结果提示：成功后短暂显示，出错时保留到下一次操作
+  const videoStatus = video ? el('p', 'hidden text-xs') : null;
+  if (videoStatus) {
+    videoStatus.setAttribute('data-role', 'video-info-status');
+    videoStatus.setAttribute('role', 'status');
+  }
+  let videoStatusTimer = 0;
+  const reportVideoStatus = (message: string, tone: VideoStatusTone): void => {
+    if (!videoStatus) return;
+    videoStatus.textContent = message;
+    videoStatus.className = `text-xs ${tone === 'error' ? 'text-rose-600' : tone === 'pending' ? 'text-slate-500' : 'text-emerald-600'}`;
+    window.clearTimeout(videoStatusTimer);
+    if (tone === 'ok') videoStatusTimer = window.setTimeout(() => videoStatus.classList.add('hidden'), 8000);
+  };
 
   // 候选下拉（datalist）：不限制输入，仅提供建议
   const candidates = LIST_CANDIDATES[kind as keyof typeof LIST_CANDIDATES];
@@ -260,7 +295,26 @@ function renderListInput(
       if (rows.children.length === 0) addRow();
       sync();
     });
-    row.append(input, removeBtn);
+    row.append(input);
+    // 只有「视频站链接」提供读取信息按钮
+    if (kind === 'videos' && video) {
+      const fetchBtn = el('button', 'btn px-2.5 whitespace-nowrap', labels.videoFetch);
+      fetchBtn.type = 'button';
+      fetchBtn.setAttribute('data-action', 'fetch-info');
+      fetchBtn.addEventListener('click', () => {
+        if (fetchBtn.disabled) return;
+        fetchBtn.disabled = true;
+        sync();
+        void video
+          .run(input.value.trim(), reportVideoStatus)
+          .catch(() => reportVideoStatus(labels.videoUnavailable, 'error'))
+          .finally(() => {
+            fetchBtn.disabled = false;
+          });
+      });
+      row.appendChild(fetchBtn);
+    }
+    row.appendChild(removeBtn);
     rows.appendChild(row);
     row.appendChild(addBtn);
     sync();
@@ -268,6 +322,7 @@ function renderListInput(
 
   for (const value of state.lists[kind]) addRow(value);
   if (rows.children.length === 0) addRow();
+  if (videoStatus) box.appendChild(videoStatus);
   box.appendChild(hint);
   return box;
 }
@@ -1551,6 +1606,67 @@ export async function initEditor(
   }
   await fillRepoOptions();
 
+  /** 「读取信息」：向服务端换取视频信息，只填空着的字段，不覆盖已填写的内容 */
+  async function applyVideoInfo(
+    link: string,
+    report: (message: string, tone: VideoStatusTone) => void,
+  ): Promise<void> {
+    if (!link) {
+      report(labels.videoInvalid, 'error');
+      return;
+    }
+    report(labels.videoFetching, 'pending');
+    const result = await fetchVideoInfo(link);
+    if (!result.ok) {
+      const message =
+        result.reason === 'invalid_url'
+          ? labels.videoInvalid
+          : result.reason === 'not_found'
+            ? labels.videoNotFound
+            : labels.videoUnavailable;
+      report(message, 'error');
+      return;
+    }
+
+    const info = result.info;
+    const description = info.description.trim();
+    const filled: string[] = [];
+
+    if (info.title && !state.title.trim()) {
+      state.title = info.title;
+      titleInput.value = info.title;
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+      filled.push(labels.titleLabel);
+    }
+
+    // 视频简介填入正文与发布简介；触发 input 事件让草稿自动保存
+    const fillArea = (field: 'body' | 'summary', name: string): void => {
+      if (!description || state[field].trim()) return;
+      const area = form.querySelector<HTMLTextAreaElement>(`[data-field="${field}"]`);
+      if (!area) return;
+      state[field] = description;
+      area.value = description;
+      area.dispatchEvent(new Event('input', { bubbles: true }));
+      filled.push(name);
+    };
+    fillArea('body', labels.body);
+    fillArea('summary', labels.summary);
+
+    let addedTags = 0;
+    for (const tag of info.tags) {
+      if (state.tags.length >= EDITOR_LIMITS.tags) break;
+      if (state.tags.includes(tag)) continue;
+      state.tags.push(tag);
+      addedTags += 1;
+    }
+    if (addedTags) {
+      refreshTags();
+      filled.push(labels.tagsLabel);
+    }
+
+    report(filled.length ? `${labels.videoFilledPrefix}${filled.join(' / ')}` : labels.videoNothingToFill, 'ok');
+  }
+
   function buildListInputs(): void {
     listContainer.textContent = '';
     const kindLabels: Record<ListKind, string> = {
@@ -1560,8 +1676,9 @@ export async function initEditor(
       voicebanks: labels.voicebanks,
       songLanguages: labels.songLanguages,
     };
+    const videoFetch: VideoFetchHook = { run: applyVideoInfo };
     for (const kind of LIST_KINDS) {
-      listContainer.appendChild(renderListInput(kind, kindLabels[kind], labels, state));
+      listContainer.appendChild(renderListInput(kind, kindLabels[kind], labels, state, kind === 'videos' ? videoFetch : undefined));
     }
   }
 

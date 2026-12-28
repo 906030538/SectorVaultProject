@@ -20,6 +20,10 @@
 //   POST /gh-oauth/access_token    同上，中继到 RELAY_BASE
 //   POST /oauth/{platform}/token   中继到 RELAY_BASE（EdgeOne 持有全套 OAUTH_* 密钥），
 //                                  浏览器仍只与本站通信（同源中继）
+//   GET  /api/video-info           视频信息读取（供投稿编辑器「读取信息」自动填入）。
+//                                  B 站链接由 ESA 节点直连（国内出口，无地区限制）；
+//                                  YouTube 及 B 站直连失败时中继到 RELAY_BASE。
+//                                  契约与 functions/api/video-info.ts 一致，待线上验证。
 
 // token 交换中继目标：EdgeOne 部署（eo.svp.lyoko.cn 已配 OAUTH_* 环境变量）
 const RELAY_BASE = 'https://eo.svp.lyoko.cn';
@@ -44,6 +48,11 @@ const CORS = {
 // GitHub 设备流路径：ESA 边缘节点直连 github.com 超时（实测 504），与 token 交换
 // 一并经 EdgeOne 中继（其出方向可达 GitHub，且设备流无需 secret）
 const GH_PATHS = ['/gh-oauth/device/code', '/gh-oauth/access_token'];
+
+// 视频信息读取路径（契约见 functions/api/video-info.ts）
+const VIDEO_INFO_PATH = '/api/video-info';
+const VIDEO_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
 // ESA Pages 入口约定：默认导出 { fetch }，所有未命中静态资源的请求由此处理
 export default {
@@ -76,6 +85,11 @@ async function handle(request) {
     return forward(request, `${RELAY_BASE}/oauth/${tokenMatch[1]}/token`);
   }
 
+  // 视频信息读取：B 站直连，YouTube 与直连失败时中继到 RELAY_BASE
+  if (request.method === 'GET' && url.pathname === VIDEO_INFO_PATH) {
+    return videoInfo(url);
+  }
+
   return new Response(JSON.stringify({ error: 'not_found', path: url.pathname }), {
     status: 404,
     headers: { 'content-type': 'application/json', ...CORS },
@@ -101,4 +115,167 @@ async function forward(request, target) {
       ...CORS,
     },
   });
+}
+
+/* ---------- 视频信息读取 ---------- */
+
+function videoJson(status, body) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...CORS },
+  });
+}
+
+const BV_PATTERN = /BV[0-9A-Za-z]{10}/;
+const AV_PATTERN = /\bav(\d{1,15})\b/i;
+
+/** 从一段文字里找出 B 站视频编号：BV 号优先，其次 AV 号。找不到返回 null */
+function biliTarget(text) {
+  const bvid = text.match(BV_PATTERN);
+  if (bvid) return { platform: 'bilibili', bvid: bvid[0] };
+  const aid = text.match(AV_PATTERN);
+  return aid ? { platform: 'bilibili', aid: aid[1] } : null;
+}
+
+/**
+ * 识别内容指向哪个视频：接受完整链接、单独的 BV 号 / AV 号，以及夹着编号或链接的分享文本；
+ * b23.tv 短链需跟随跳转。无法识别返回 null
+ */
+async function resolveVideoTarget(input) {
+  const link = String(input || '').trim();
+  if (!link) return null;
+  let url;
+  try {
+    url = new URL(link);
+  } catch {
+    url = null;
+  }
+  if (!url) {
+    // 不是完整链接：先找编号，再取文本里的第一条链接（如分享文本里的 b23.tv 短链）
+    const inline = biliTarget(link);
+    if (inline) return inline;
+    const first = link.match(/https?:\/\/[^\s]+/);
+    return first ? resolveVideoTarget(first[0]) : null;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  const isBili = /(^|\.)bilibili\.com$/.test(url.hostname) || url.hostname === 'b23.tv';
+  if (isBili) {
+    if (url.hostname !== 'b23.tv') return biliTarget(url.pathname);
+    const code = url.pathname.split('/').filter(Boolean)[0] || '';
+    if (!/^[0-9A-Za-z]+$/.test(code)) return null;
+    // 视频短链返回 302，地址在 location 里；非视频页面不跳转，视为无法识别
+    try {
+      const manual = await fetch(`https://b23.tv/${code}`, { redirect: 'manual' });
+      if (manual.body) await manual.body.cancel();
+      let landed = String(manual.headers.get('location') || '');
+      if (!landed) {
+        const followed = await fetch(`https://b23.tv/${code}`, { redirect: 'follow' });
+        if (followed.body) await followed.body.cancel();
+        landed = String(followed.url || '');
+      }
+      return biliTarget(landed);
+    } catch {
+      return null;
+    }
+  }
+  const isYouTube = /(^|\.)youtube\.com$/.test(url.hostname) || url.hostname === 'youtu.be';
+  if (!isYouTube) return null;
+  let id = url.hostname === 'youtu.be' ? url.pathname.split('/').filter(Boolean)[0] || '' : url.searchParams.get('v') || '';
+  if (!/^[A-Za-z0-9_-]{11}$/.test(id)) {
+    id = (url.pathname.match(/^\/(?:shorts|embed|live)\/([A-Za-z0-9_-]{11})/) || [])[1] || '';
+  }
+  return /^[A-Za-z0-9_-]{11}$/.test(id) ? { platform: 'youtube', id } : null;
+}
+
+/** ESA 节点直连 B 站：匿名访问凭证 → 视频信息（+ 标签）。不带 Referer，带上会被拦截 */
+async function biliVideoInfo(target) {
+  // 视频接口同时接受 bvid 与 aid 两种编号
+  const query = target.bvid ? `bvid=${encodeURIComponent(target.bvid)}` : `aid=${encodeURIComponent(target.aid)}`;
+  const fallbackId = target.bvid || `av${target.aid}`;
+  const headers = { 'User-Agent': VIDEO_UA, accept: 'application/json' };
+  const spiRes = await fetch('https://api.bilibili.com/x/frontend/finger/spi', { headers });
+  const spi = await spiRes.json().catch(() => null);
+  const b3 = spi && spi.data && spi.data.b_3;
+  const b4 = spi && spi.data && spi.data.b_4;
+  if (!b3 || !b4) throw new Error('blocked');
+  headers.cookie = `buvid3=${b3}; buvid4=${b4}`;
+  const viewRes = await fetch(`https://api.bilibili.com/x/web-interface/view?${query}`, {
+    headers,
+  });
+  const view = await viewRes.json().catch(() => null);
+  if (!view || typeof view.code !== 'number') throw new Error('blocked');
+  if (view.code !== 0) {
+    const err = new Error('bili_code');
+    err.kind = view.code === -412 || view.code === -352 ? 'blocked' : 'not_found';
+    throw err;
+  }
+  const v = view.data || {};
+  const owner = v.owner || {};
+  const pubdate = typeof v.pubdate === 'number' ? v.pubdate : null;
+
+  // 标签是附加信息：取不到不影响整体结果
+  let tags = [];
+  try {
+    const tagsRes = await fetch(`https://api.bilibili.com/x/tag/archive/tags?${query}`, {
+      headers,
+    });
+    const tagged = await tagsRes.json().catch(() => null);
+    tags = (Array.isArray(tagged && tagged.data) ? tagged.data : [])
+      .map((item) => item && item.tag_name)
+      .filter((tag) => typeof tag === 'string' && tag)
+      .slice(0, 12);
+  } catch {
+    tags = [];
+  }
+
+  return {
+    platform: 'bilibili',
+    // 统一返回 BV 号：用 AV 号请求时，接口返回里带有对应的 BV 号
+    id: typeof v.bvid === 'string' && v.bvid ? v.bvid : fallbackId,
+    title: typeof v.title === 'string' ? v.title : '',
+    description: typeof v.desc === 'string' ? v.desc : '',
+    cover: typeof v.pic === 'string' ? v.pic : '',
+    author: typeof owner.name === 'string' ? owner.name : '',
+    publishedAt: pubdate ? new Date(pubdate * 1000).toISOString() : null,
+    durationSec: typeof v.duration === 'number' ? v.duration : null,
+    tags,
+  };
+}
+
+async function videoInfo(url) {
+  const link = (url.searchParams.get('url') || '').trim();
+  const target = link ? await resolveVideoTarget(link) : null;
+  if (!target) return videoJson(400, { ok: false, error: 'invalid_url' });
+
+  if (target.platform === 'bilibili') {
+    try {
+      const info = await biliVideoInfo(target);
+      return videoJson(200, { ok: true, cached: false, ...info });
+    } catch (err) {
+      if (err && err.kind === 'not_found') return videoJson(404, { ok: false, error: 'video_not_found' });
+      // 直连被拦或网络不通：转交 RELAY_BASE 再试一次
+    }
+  }
+
+  // YouTube 与 B 站直连失败：中继到 RELAY_BASE，原样带回状态码与内容
+  try {
+    const upstream = await fetch(`${RELAY_BASE}${VIDEO_INFO_PATH}?url=${encodeURIComponent(link)}`, {
+      headers: { accept: 'application/json', 'user-agent': 'svp-esa-oauth-entry' },
+    });
+    // 中继目标未部署该接口时会返回页面外壳：不把网页当成结果交给浏览器
+    if (!(upstream.headers.get('content-type') || '').includes('json')) {
+      if (upstream.body) await upstream.body.cancel();
+      return videoJson(502, { ok: false, error: 'upstream_error' });
+    }
+    return new Response(upstream.body, {
+      status: upstream.status,
+      headers: {
+        'content-type': upstream.headers.get('content-type') ?? 'application/json',
+        'cache-control': 'no-store',
+        ...CORS,
+      },
+    });
+  } catch {
+    return videoJson(502, { ok: false, error: 'upstream_error' });
+  }
 }

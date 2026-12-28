@@ -58,6 +58,15 @@ ESA 控制台**无需配置任何 OAUTH_* 环境变量**（密钥只在 EdgeOne�
 另：登录、token 交换经代理完成时所有 OAuth 端点均带 `Access-Control-Allow-Origin: *`，
 跨域可用；OAuth 回调地址仍是主站域名（`https://<域名>/login/{platform}`），与代理域名无关。
 
+### 视频信息读取（`/api/video-info`，待线上验证）
+
+投稿编辑器「视频站链接」的「读取信息」按钮调用 `GET /api/video-info?url=<视频链接>`，
+接口契约与 `functions/api/video-info.ts` 一致，同样实现在 `esa/entry.js` 里：
+
+- B 站链接由 ESA 节点**直连** B 站（国内出口，没有地区限制；只带匿名访问凭证，不带登录信息）；
+- YouTube 链接，以及 B 站直连被拦或网络不通时，**中继到 `RELAY_BASE`**（EdgeOne 上的同名接口）；
+- 不使用 KV，每次点击都会请求上游。
+
 ## 部署步骤
 
 1. ESA 控制台 → Pages → 创建项目 → 接入 Git，选择本仓库 `tx` 分支（或含本文件的分支）；
@@ -83,6 +92,8 @@ curl -sD - https://<ESA域名>/oauth/env
 curl -s -X POST -d "client_id=test" https://<ESA域名>/gh-oauth/device/code
 # 3. token 交换中继：空 code 期望上游平台的错误 JSON（链路经 EdgeOne）
 curl -s -X POST -d "code=test" https://<ESA域名>/oauth/gitee/token
+# 4. 视频信息读取：期望 200 + 视频标题等 JSON（ESA 直连 B 站）
+curl -s "https://<ESA域名>/api/video-info?url=https%3A%2F%2Fwww.bilibili.com%2Fvideo%2FBV15GmhBaEZF%2F"
 ```
 
 - 最终验收以**前端流程**为准：站点页面打开后触发 `fetch('/oauth/env')`（非导航），

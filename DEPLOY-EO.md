@@ -97,7 +97,10 @@ EdgeOne Pages 仅把 `/*` → `/index.html` 这一样式识别为 SPA fallback
   404 页外壳（HTTP 200）——不再出现 545 `Error return from script`；
 - `/about`、`/discussions`、`/new`、`/project` 等静态目录页正常（不被重写劫持）；
 - `/_astro/*`、`/icons/*` 静态资源 200，不存在的带扩展名路径保持 404；
-- `/gh-oauth/device/code` POST 透传正常。
+- `/gh-oauth/device/code` POST 透传正常；
+- `/api/video-info?url=<B 站视频链接>` 返回视频信息 JSON（**待线上验证**）。EdgeOne 没有
+  `cloudflare:sockets`，只能用标准请求访问 B 站：可用则返回 200；被 B 站拦截时返回
+  `502 upstream_blocked`，编辑器会提示手动填写。
 
 注意：`npx wrangler pages dev dist` 模拟的是 CF 语义（ASSETS 自动做无扩展名映射），
 **无法复现** EdgeOne 的差异，回退行为须以线上为准。

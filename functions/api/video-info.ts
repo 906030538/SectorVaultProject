@@ -1,10 +1,11 @@
 // Cloudflare Pages Functions / 腾讯云 EdgeOne Pages：视频信息读取接口
-// GET /api/video-info?url=<视频链接>
-//   支持哔哩哔哩（bilibili.com/video/BV…、b23.tv 短链）与 YouTube（watch / youtu.be /
-//   shorts / embed / live）。返回标题、简介、封面、作者、发布时间、时长、标签，供投稿
-//   编辑器「读取信息」填入空着的字段。只读取公开信息，请求里不带任何登录凭据。
+// GET /api/video-info?url=<视频链接或编号>
+//   支持哔哩哔哩（bilibili.com/video/BV… 或 av… 链接、b23.tv 短链、单独的 BV 号 / AV 号、
+//   夹着编号或链接的分享文本）与 YouTube（watch / youtu.be / shorts / embed / live）。
+//   返回标题、简介、封面、作者、发布时间、时长、标签，供投稿编辑器「读取信息」填入空着的
+//   字段。只读取公开信息，请求里不带任何登录凭据。
 //
-// 返回码：200 取到；400 链接无法识别（invalid_url）；404 视频不存在或当前地区不可见
+// 返回码：200 取到；400 无法识别（invalid_url）；404 视频不存在或当前地区不可见
 //   （video_not_found）；502 上游拦截或其他上游错误（upstream_blocked / upstream_error）；
 //   504 上游超时（upstream_timeout）。
 //
@@ -20,6 +21,9 @@
 //   svp_video   KV 命名空间（Pages → Settings → Bindings，变量名 svp_video）。绑定后同一条
 //               视频一天内只向上游请求一次；未绑定时每次请求都读取上游。
 //               同时识别变量名 SVP_VIDEO，须具备 get / put。
+//   缓存键：B 站一律用 BV 号（video-info-bili-BV…），YouTube 用视频 ID；记录里同时保存
+//   BV 号与 AV 号。键名只用字母、数字和连字符，与 ESA 入口共用同一套键名。
+//   ESA 的入口见 esa/entry.js，改动本文件的接口契约或缓存键时两处同步。
 
 interface KvBinding {
   get(key: string): Promise<string | null>;
@@ -69,7 +73,11 @@ const CORS = {
 /** 返回给前端的信息（也是 KV 里缓存的内容） */
 interface VideoInfo {
   platform: 'bilibili' | 'youtube';
+  /** B 站为 BV 号；YouTube 为视频 ID */
   id: string;
+  /** B 站视频的 BV 号与 AV 号；YouTube 为 null */
+  bvid: string | null;
+  aid: string | null;
   title: string;
   description: string;
   cover: string;
@@ -127,47 +135,49 @@ export const onRequestGet: PagesFunction<PagesFunctionEnv> = async (context) => 
   if (!target) return respond(400, { ok: false, error: 'invalid_url' });
 
   const kv = kvBinding(ctx.env);
-  const cacheKey = cacheKeyFor(target);
-  if (kv) {
-    const cached = await kv.get(cacheKey).catch(() => null);
-    const parsed = cached ? (parseJson(cached) as VideoInfo | null) : null;
-    if (parsed && parsed.title) return respond(200, { ok: true, cached: true, ...parsed });
-  }
-
-  let info: VideoInfo;
   try {
-    info = target.platform === 'bilibili' ? await fetchBiliInfo(target) : await fetchYouTubeInfo(target.id);
+    const loaded = target.platform === 'bilibili' ? await loadBili(target, kv) : await loadYouTube(target.id, kv);
+    if (kv && !loaded.cached) {
+      const writing = kv
+        .put(loaded.key, JSON.stringify(loaded.info), { expirationTtl: CACHE_TTL_SECONDS })
+        .catch(() => undefined);
+      if (typeof ctx.waitUntil === 'function') ctx.waitUntil(writing);
+      else await writing;
+    }
+    return respond(200, { ok: true, cached: loaded.cached, ...loaded.info });
   } catch (err) {
     const kind = err instanceof UpstreamError ? err.kind : 'error';
     const { status, error } = ERROR_STATUS[kind];
     return respond(status, { ok: false, error });
   }
-
-  if (kv) {
-    // 按 BV 号和 AV 号各存一份：之后用另一种编号请求同一条视频也能命中
-    const keys = new Set([cacheKey]);
-    if (info.platform === 'bilibili' && info.id !== requestedBiliId(target)) {
-      keys.add(cacheKeyFor({ platform: 'bilibili', bvid: info.id }));
-    }
-    const payload = JSON.stringify(info);
-    const writings = [...keys].map((key) =>
-      kv.put(key, payload, { expirationTtl: CACHE_TTL_SECONDS }).catch(() => undefined),
-    );
-    const writing = Promise.all(writings);
-    if (typeof ctx.waitUntil === 'function') ctx.waitUntil(writing);
-    else await writing;
-  }
-  return respond(200, { ok: true, cached: false, ...info });
 };
 
-function requestedBiliId(target: VideoTarget): string | undefined {
-  if (target.platform !== 'bilibili') return undefined;
-  return target.bvid ?? `av${target.aid}`;
+interface Loaded {
+  info: VideoInfo;
+  cached: boolean;
+  key: string;
 }
 
-function cacheKeyFor(target: VideoTarget): string {
-  if (target.platform === 'youtube') return `video-info:youtube:${target.id}`;
-  return `video-info:bilibili:${requestedBiliId(target)}`;
+/**
+ * 缓存键只含字母、数字和连字符（如 video-info-bili-BV1GJ411x7h7）：
+ * ESA 的边缘 KV 不允许冒号等符号，各线路的入口共用同一套键名。B 站视频一律以 BV 号为键。
+ */
+function cacheKeyFor(platform: 'bilibili' | 'youtube', id: string): string {
+  return `video-info-${platform === 'bilibili' ? 'bili' : 'youtube'}-${id}`;
+}
+
+async function readCache(kv: KvBinding | undefined, key: string): Promise<VideoInfo | undefined> {
+  if (!kv) return undefined;
+  const raw = await kv.get(key).catch(() => null);
+  const parsed = raw ? (parseJson(raw) as VideoInfo | null) : null;
+  return parsed && parsed.title ? parsed : undefined;
+}
+
+async function loadYouTube(id: string, kv: KvBinding | undefined): Promise<Loaded> {
+  const key = cacheKeyFor('youtube', id);
+  const hit = await readCache(kv, key);
+  if (hit) return { info: hit, cached: true, key };
+  return { info: await fetchYouTubeInfo(id), cached: false, key };
 }
 
 function respond(status: number, body: Record<string, unknown>): Response {
@@ -332,7 +342,10 @@ interface TlsSocket {
 }
 
 async function openTlsSocket(hostname: string): Promise<TlsSocket> {
-  const { connect } = await import('cloudflare:sockets');
+  // 模块名先放进变量再导入：EdgeOne 打包函数时不认识 cloudflare:sockets，写成固定写法
+  // 会让它在打包阶段报错、整个接口无法部署。Cloudflare 运行时按名称加载内置模块，不受影响。
+  const moduleName = 'cloudflare:sockets';
+  const { connect } = (await import(/* @vite-ignore */ moduleName)) as typeof import('cloudflare:sockets');
   const socket = connect({ hostname, port: 443 }, { secureTransport: 'on' });
   await socket.opened;
   return socket as unknown as TlsSocket;
@@ -504,42 +517,66 @@ async function biliCookie(): Promise<string> {
   return `buvid3=${b3}; buvid4=${b4}`;
 }
 
-async function fetchBiliInfo(target: BiliTarget): Promise<VideoInfo> {
+/**
+ * 读取 B 站视频信息。缓存一律以 BV 号为键：用 AV 号请求时先向上游换算出 BV 号，
+ * 再按 BV 号查一次缓存，命中就不必再取标签。
+ */
+async function loadBili(target: BiliTarget, kv: KvBinding | undefined): Promise<Loaded> {
   // 视频接口同时接受 bvid 与 aid 两种编号
   const query = target.bvid ? `bvid=${encodeURIComponent(target.bvid)}` : `aid=${encodeURIComponent(target.aid ?? '')}`;
-  const fallbackId = target.bvid ?? `av${target.aid}`;
+
+  if (target.bvid) {
+    const key = cacheKeyFor('bilibili', target.bvid);
+    const hit = await readCache(kv, key);
+    if (hit) return { info: hit, cached: true, key };
+  }
+
   const cookie = await biliCookie();
   const view = await biliGet(`/x/web-interface/view?${query}`, cookie);
   if (view.code === -412 || view.code === -352) throw new UpstreamError('blocked');
   if (view.code !== 0) throw new UpstreamError('not_found');
   const v = (view.data ?? {}) as Record<string, unknown>;
+  const bvid = text(v.bvid) || target.bvid;
+  if (!bvid) throw new UpstreamError('not_found');
+
+  const key = cacheKeyFor('bilibili', bvid);
+  if (!target.bvid) {
+    const hit = await readCache(kv, key);
+    if (hit) return { info: hit, cached: true, key };
+  }
+
   const owner = (v.owner ?? {}) as Record<string, unknown>;
   const pubdate = typeof v.pubdate === 'number' ? v.pubdate : null;
+  return {
+    key,
+    cached: false,
+    info: {
+      platform: 'bilibili',
+      id: bvid,
+      bvid,
+      aid: typeof v.aid === 'number' ? String(v.aid) : null,
+      title: text(v.title),
+      description: text(v.desc),
+      cover: text(v.pic),
+      author: text(owner.name),
+      publishedAt: pubdate ? new Date(pubdate * 1000).toISOString() : null,
+      durationSec: typeof v.duration === 'number' ? v.duration : null,
+      tags: await fetchBiliTags(query, cookie),
+    },
+  };
+}
 
-  // 标签是附加信息：取不到不影响整体结果
-  let tags: string[] = [];
+/** 视频标签是附加信息：取不到不影响整体结果 */
+async function fetchBiliTags(query: string, cookie: string): Promise<string[]> {
   try {
     const tagged = await biliGet(`/x/tag/archive/tags?${query}`, cookie);
-    tags = (Array.isArray(tagged.data) ? tagged.data : [])
+    return (Array.isArray(tagged.data) ? tagged.data : [])
       .map((item) => (item as Record<string, unknown> | null)?.tag_name)
       .filter((tag): tag is string => typeof tag === 'string' && tag.length > 0)
       .slice(0, 12);
   } catch {
-    tags = [];
+    return [];
   }
-
-  return {
-    platform: 'bilibili',
-    // 统一返回 BV 号：用 AV 号请求时，接口返回里带有对应的 BV 号
-    id: text(v.bvid) || fallbackId,
-    title: text(v.title),
-    description: text(v.desc),
-    cover: text(v.pic),
-    author: text(owner.name),
-    publishedAt: pubdate ? new Date(pubdate * 1000).toISOString() : null,
-    durationSec: typeof v.duration === 'number' ? v.duration : null,
-    tags,
-  };
 }
 
 /* ---------- YouTube ---------- */
@@ -558,6 +595,8 @@ async function fetchYouTubeInfo(id: string): Promise<VideoInfo> {
   return {
     platform: 'youtube',
     id,
+    bvid: null,
+    aid: null,
     title: data.title,
     description: '',
     cover: text(data.thumbnail_url),

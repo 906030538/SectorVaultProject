@@ -65,7 +65,11 @@ ESA 控制台**无需配置任何 OAUTH_* 环境变量**（密钥只在 EdgeOne�
 
 - B 站链接由 ESA 节点**直连** B 站（国内出口，没有地区限制；只带匿名访问凭证，不带登录信息）；
 - YouTube 链接，以及 B 站直连被拦或网络不通时，**中继到 `RELAY_BASE`**（EdgeOne 上的同名接口）；
-- 不使用 KV，每次点击都会请求上游。
+- 结果缓存在**边缘 KV**：先在 ESA 控制台「边缘计算和 AI → KV 存储」里创建名为 `svp_video` 的
+  存储空间（名称须与 `esa/entry.js` 里的 `VIDEO_KV_NAMESPACE` 一致），函数通过内置的 `EdgeKV`
+  读写。未创建存储空间时功能照常可用，只是每次都请求上游（返回里 `cached` 恒为 `false`）；
+- 缓存键与 Cloudflare 一致：B 站一律用 BV 号（`video-info-bili-BV…`）。边缘 KV 的写入接口不能
+  设置过期时间，所以在数据里记录保存时间，超过一天视为过期并重新读取。
 
 ## 部署步骤
 
@@ -92,7 +96,7 @@ curl -sD - https://<ESA域名>/oauth/env
 curl -s -X POST -d "client_id=test" https://<ESA域名>/gh-oauth/device/code
 # 3. token 交换中继：空 code 期望上游平台的错误 JSON（链路经 EdgeOne）
 curl -s -X POST -d "code=test" https://<ESA域名>/oauth/gitee/token
-# 4. 视频信息读取：期望 200 + 视频标题等 JSON（ESA 直连 B 站）
+# 4. 视频信息读取：期望 200 + 视频标题等 JSON（ESA 直连 B 站）；同一链接再请求一次，cached 应变为 true
 curl -s "https://<ESA域名>/api/video-info?url=https%3A%2F%2Fwww.bilibili.com%2Fvideo%2FBV15GmhBaEZF%2F"
 ```
 

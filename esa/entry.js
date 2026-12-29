@@ -21,9 +21,9 @@
 //   POST /oauth/{platform}/token   中继到 RELAY_BASE（EdgeOne 持有全套 OAUTH_* 密钥），
 //                                  浏览器仍只与本站通信（同源中继）
 //   GET  /api/video-info           视频信息读取（供投稿编辑器「读取信息」自动填入）。
-//                                  B 站链接由 ESA 节点直连（国内出口，无地区限制）；
-//                                  YouTube 及 B 站直连失败时中继到 RELAY_BASE。
-//                                  契约与 functions/api/video-info.ts 一致，待线上验证。
+//                                  B 站链接由 ESA 节点直连（国内出口，无地区限制），结果写入
+//                                  边缘 KV 存储空间 svp_video；YouTube 及 B 站直连失败时中继到
+//                                  RELAY_BASE。契约与 functions/api/video-info.ts 一致。
 
 // token 交换中继目标：EdgeOne 部署（eo.svp.lyoko.cn 已配 OAUTH_* 环境变量）
 const RELAY_BASE = 'https://eo.svp.lyoko.cn';
@@ -187,11 +187,19 @@ async function resolveVideoTarget(input) {
   return /^[A-Za-z0-9_-]{11}$/.test(id) ? { platform: 'youtube', id } : null;
 }
 
-/** ESA 节点直连 B 站：匿名访问凭证 → 视频信息（+ 标签）。不带 Referer，带上会被拦截 */
+/**
+ * ESA 节点直连 B 站读取视频信息：匿名访问凭证 → 视频信息（+ 标签）。不带 Referer，带上会被拦截。
+ * 结果写入边缘 KV；缓存一律以 BV 号为键，用 AV 号请求时先换算出 BV 号再查缓存。
+ * 返回 { info, cached }
+ */
 async function biliVideoInfo(target) {
   // 视频接口同时接受 bvid 与 aid 两种编号
   const query = target.bvid ? `bvid=${encodeURIComponent(target.bvid)}` : `aid=${encodeURIComponent(target.aid)}`;
-  const fallbackId = target.bvid || `av${target.aid}`;
+  if (target.bvid) {
+    const hit = await readVideoCache(videoCacheKey(target.bvid));
+    if (hit) return { info: hit, cached: true };
+  }
+
   const headers = { 'User-Agent': VIDEO_UA, accept: 'application/json' };
   const spiRes = await fetch('https://api.bilibili.com/x/frontend/finger/spi', { headers });
   const spi = await spiRes.json().catch(() => null);
@@ -210,6 +218,18 @@ async function biliVideoInfo(target) {
     throw err;
   }
   const v = view.data || {};
+  // 用 AV 号请求时，接口返回里带有对应的 BV 号；对不上视为视频不存在
+  const bvid = (typeof v.bvid === 'string' && v.bvid) || target.bvid;
+  if (!bvid) {
+    const err = new Error('no_bvid');
+    err.kind = 'not_found';
+    throw err;
+  }
+  if (!target.bvid) {
+    const hit = await readVideoCache(videoCacheKey(bvid));
+    if (hit) return { info: hit, cached: true };
+  }
+
   const owner = v.owner || {};
   const pubdate = typeof v.pubdate === 'number' ? v.pubdate : null;
 
@@ -228,10 +248,11 @@ async function biliVideoInfo(target) {
     tags = [];
   }
 
-  return {
+  const info = {
     platform: 'bilibili',
-    // 统一返回 BV 号：用 AV 号请求时，接口返回里带有对应的 BV 号
-    id: typeof v.bvid === 'string' && v.bvid ? v.bvid : fallbackId,
+    id: bvid,
+    bvid,
+    aid: typeof v.aid === 'number' ? String(v.aid) : null,
     title: typeof v.title === 'string' ? v.title : '',
     description: typeof v.desc === 'string' ? v.desc : '',
     cover: typeof v.pic === 'string' ? v.pic : '',
@@ -240,6 +261,56 @@ async function biliVideoInfo(target) {
     durationSec: typeof v.duration === 'number' ? v.duration : null,
     tags,
   };
+  await writeVideoCache(videoCacheKey(bvid), info);
+  return { info, cached: false };
+}
+
+/* ---------- 视频信息缓存：边缘 KV ---------- */
+
+// 存储空间在 ESA 控制台「边缘计算和 AI → KV 存储」里创建，名称须与此处一致
+const VIDEO_KV_NAMESPACE = 'svp_video';
+// 边缘 KV 的写入接口不能设置过期时间：在数据里记下保存时间，超过这个时长视为过期并重新读取
+const VIDEO_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+// undefined 表示尚未初始化，null 表示当前环境不可用
+let videoKvStore;
+
+/** 键名与 functions/api/video-info.ts 共用：只用字母、数字和连字符（边缘 KV 不允许冒号），B 站一律用 BV 号 */
+function videoCacheKey(bvid) {
+  return 'video-info-bili-' + bvid;
+}
+
+function edgeVideoKv() {
+  if (videoKvStore !== undefined) return videoKvStore;
+  try {
+    videoKvStore = typeof EdgeKV === 'function' ? new EdgeKV({ namespace: VIDEO_KV_NAMESPACE }) : null;
+  } catch {
+    videoKvStore = null;
+  }
+  return videoKvStore;
+}
+
+async function readVideoCache(key) {
+  const store = edgeVideoKv();
+  if (!store) return null;
+  try {
+    const entry = await store.get(key, { type: 'json' });
+    if (!entry || typeof entry.savedAt !== 'number' || !entry.info || !entry.info.title) return null;
+    if (Date.now() - entry.savedAt > VIDEO_CACHE_TTL_MS) return null;
+    return entry.info;
+  } catch {
+    // 存储空间尚未创建或读取失败时按未命中处理，不影响读取结果
+    return null;
+  }
+}
+
+async function writeVideoCache(key, info) {
+  const store = edgeVideoKv();
+  if (!store) return;
+  try {
+    await store.put(key, JSON.stringify({ savedAt: Date.now(), info }));
+  } catch {
+    // 写入失败只影响下一次的缓存命中，不影响本次结果
+  }
 }
 
 async function videoInfo(url) {
@@ -249,8 +320,8 @@ async function videoInfo(url) {
 
   if (target.platform === 'bilibili') {
     try {
-      const info = await biliVideoInfo(target);
-      return videoJson(200, { ok: true, cached: false, ...info });
+      const loaded = await biliVideoInfo(target);
+      return videoJson(200, { ok: true, cached: loaded.cached, ...loaded.info });
     } catch (err) {
       if (err && err.kind === 'not_found') return videoJson(404, { ok: false, error: 'video_not_found' });
       // 直连被拦或网络不通：转交 RELAY_BASE 再试一次

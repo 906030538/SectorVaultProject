@@ -73,7 +73,10 @@ public/deployment.json   # 索引源与 OAuth 配置
   接口在标准请求拿不到数据时自动改用 TCP 直连（`cloudflare:sockets`）；
 - 版权类视频（如唱片公司上传的 MV）在海外出口不可见，返回 `404 video_not_found`，
   前端提示手动填写；投稿人自己上传的视频不受影响；
-- 需要写进 `public/_routes.json` 的 `include`（已加），否则 Cloudflare 不会对该路径启用 Functions。
+- 需要写进 `public/_routes.json` 的 `include`（已加），否则 Cloudflare 不会对该路径启用 Functions；
+- 缓存键：B 站一律用 BV 号（`video-info-bili-BV…`），YouTube 用视频 ID（`video-info-youtube-…`），
+  记录里同时保存 BV 号与 AV 号（`bvid` / `aid`）。用 AV 号请求时会先向上游换算出 BV 号再查缓存，
+  所以 AV 号请求在缓存命中时仍有一次上游访问。键名只用字母、数字和连字符，与 ESA 入口共用同一套键名。
 
 ## 本地验证
 

@@ -98,9 +98,12 @@ EdgeOne Pages 仅把 `/*` → `/index.html` 这一样式识别为 SPA fallback
 - `/about`、`/discussions`、`/new`、`/project` 等静态目录页正常（不被重写劫持）；
 - `/_astro/*`、`/icons/*` 静态资源 200，不存在的带扩展名路径保持 404；
 - `/gh-oauth/device/code` POST 透传正常；
-- `/api/video-info?url=<B 站视频链接>` 返回视频信息 JSON（**待线上验证**）。EdgeOne 没有
-  `cloudflare:sockets`，只能用标准请求访问 B 站：可用则返回 200；被 B 站拦截时返回
-  `502 upstream_blocked`，编辑器会提示手动填写。
+- `/api/video-info?url=<B 站视频链接>` 返回视频信息 JSON。EdgeOne 没有 `cloudflare:sockets`，
+  只能用标准请求访问 B 站：可用则返回 200；被 B 站拦截时返回 `502 upstream_blocked`，
+  编辑器会提示手动填写。
+  若该路径返回的是网站页面外壳，说明这个函数没有被部署：函数里通过变量名动态加载
+  `cloudflare:sockets`（`functions/api/video-info.ts` 的 `openTlsSocket`），不要改回固定写法，
+  否则 EdgeOne 打包函数时会因为不认识该模块而报错。
 
 注意：`npx wrangler pages dev dist` 模拟的是 CF 语义（ASSETS 自动做无扩展名映射），
 **无法复现** EdgeOne 的差异，回退行为须以线上为准。

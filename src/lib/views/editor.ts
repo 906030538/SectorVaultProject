@@ -30,7 +30,7 @@ import {
 } from '@/lib/editor/pipeline';
 import { findEntry } from '@/lib/index/loader';
 import { getLineSources } from '@/lib/index/sources';
-import { fetchVideoInfo } from '@/lib/video-info';
+import { canonicalVideoUrl, fetchVideoInfo } from '@/lib/video-info';
 import type { ParamStatus, Platform, ReleaseAsset, SubmissionEntry, SubmissionType } from '@/types';
 
 export interface EditorLabels {
@@ -45,8 +45,12 @@ export interface EditorLabels {
   add: string;
   remove: string;
   limitHint: string;
-  /** 「视频站链接」每一行的读取信息按钮及其提示 */
+  /** 标题旁的「从视频获取」按钮、弹窗与结果提示 */
   videoFetch: string;
+  videoDialogHint: string;
+  videoDialogPh: string;
+  videoDialogOk: string;
+  cancel: string;
   videoFetching: string;
   videoFilledPrefix: string;
   videoNothingToFill: string;
@@ -147,13 +151,8 @@ const LIST_KINDS: ListKind[] = ['videos', 'tracks', 'engines', 'voicebanks', 'so
 
 type VideoStatusTone = 'pending' | 'ok' | 'error';
 
-/** 「视频站链接」每一行的「读取信息」：读取与填入的逻辑由编辑器主体提供 */
-interface VideoFetchHook {
-  run: (
-    link: string,
-    report: (message: string, tone: VideoStatusTone) => void,
-  ) => Promise<void>;
-}
+/** 读取视频信息时在界面上显示的提示文字 */
+type VideoReport = (message: string, tone: VideoStatusTone) => void;
 
 interface EditorState {
   user: string;
@@ -211,33 +210,12 @@ function section(title: string): { box: HTMLElement; content: HTMLElement } {
   return { box, content };
 }
 
-function renderListInput(
-  kind: ListKind,
-  label: string,
-  labels: EditorLabels,
-  state: EditorState,
-  video?: VideoFetchHook,
-): HTMLElement {
+function renderListInput(kind: ListKind, label: string, labels: EditorLabels, state: EditorState): HTMLElement {
   const box = el('div', 'flex flex-col gap-1');
   box.setAttribute('data-role', `list-${kind}`);
   box.appendChild(el('label', 'text-xs text-slate-500', label));
   const rows = el('div', 'flex flex-col gap-1');
   box.appendChild(rows);
-
-  // 读取视频信息的结果提示：成功后短暂显示，出错时保留到下一次操作
-  const videoStatus = video ? el('p', 'hidden text-xs') : null;
-  if (videoStatus) {
-    videoStatus.setAttribute('data-role', 'video-info-status');
-    videoStatus.setAttribute('role', 'status');
-  }
-  let videoStatusTimer = 0;
-  const reportVideoStatus = (message: string, tone: VideoStatusTone): void => {
-    if (!videoStatus) return;
-    videoStatus.textContent = message;
-    videoStatus.className = `text-xs ${tone === 'error' ? 'text-rose-600' : tone === 'pending' ? 'text-slate-500' : 'text-emerald-600'}`;
-    window.clearTimeout(videoStatusTimer);
-    if (tone === 'ok') videoStatusTimer = window.setTimeout(() => videoStatus.classList.add('hidden'), 8000);
-  };
 
   // 候选下拉（datalist）：不限制输入，仅提供建议
   const candidates = LIST_CANDIDATES[kind as keyof typeof LIST_CANDIDATES];
@@ -297,26 +275,7 @@ function renderListInput(
       if (rows.children.length === 0) addRow();
       sync();
     });
-    row.append(input);
-    // 只有「视频站链接」提供读取信息按钮
-    if (kind === 'videos' && video) {
-      const fetchBtn = el('button', 'btn px-2.5 whitespace-nowrap', labels.videoFetch);
-      fetchBtn.type = 'button';
-      fetchBtn.setAttribute('data-action', 'fetch-info');
-      fetchBtn.addEventListener('click', () => {
-        if (fetchBtn.disabled) return;
-        fetchBtn.disabled = true;
-        sync();
-        void video
-          .run(input.value.trim(), reportVideoStatus)
-          .catch(() => reportVideoStatus(labels.videoUnavailable, 'error'))
-          .finally(() => {
-            fetchBtn.disabled = false;
-          });
-      });
-      row.appendChild(fetchBtn);
-    }
-    row.appendChild(removeBtn);
+    row.append(input, removeBtn);
     rows.appendChild(row);
     row.appendChild(addBtn);
     sync();
@@ -324,7 +283,6 @@ function renderListInput(
 
   for (const value of state.lists[kind]) addRow(value);
   if (rows.children.length === 0) addRow();
-  if (videoStatus) box.appendChild(videoStatus);
   box.appendChild(hint);
   return box;
 }
@@ -861,6 +819,86 @@ function readDraft(): DraftSnapshot | null {
   }
 }
 
+/**
+ * 「从视频获取」的链接输入框：填写视频链接并读取信息。读取成功（onSubmit 返回 true）后关闭；
+ * 失败时在框内显示原因，修改后可以重试。回车提交，Esc 关闭。
+ */
+function openVideoLinkDialog(labels: EditorLabels, onSubmit: (link: string, report: VideoReport) => Promise<boolean>): void {
+  const overlay = el('div', 'fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4');
+  overlay.dataset.role = 'video-dialog';
+  const card = el('div', 'card w-full max-w-lg p-6');
+  card.setAttribute('role', 'dialog');
+  card.setAttribute('aria-modal', 'true');
+  card.setAttribute('aria-labelledby', 'svp-video-dialog-title');
+  const heading = el('h2', 'text-lg font-semibold', labels.videoFetch);
+  heading.id = 'svp-video-dialog-title';
+  const hint = el('p', 'mt-1 text-sm text-slate-500 dark:text-slate-400', labels.videoDialogHint);
+  // 链接框用普通文本类型：允许只填 BV 号 / AV 号，不看做网址格式
+  const input = el('input', 'input mt-3 w-full');
+  input.placeholder = labels.videoDialogPh;
+  input.setAttribute('data-field', 'video-link');
+  input.setAttribute('aria-label', labels.videos);
+  const status = el('p', 'hidden mt-2 text-xs');
+  status.setAttribute('role', 'status');
+  status.dataset.role = 'video-dialog-status';
+  const report: VideoReport = (message, tone) => {
+    status.textContent = message;
+    status.className = `mt-2 text-xs ${tone === 'error' ? 'text-rose-600' : tone === 'pending' ? 'text-slate-500' : 'text-emerald-600'}`;
+  };
+  const buttons = el('div', 'mt-4 flex justify-end gap-2');
+  const cancel = el('button', 'btn', labels.cancel);
+  cancel.type = 'button';
+  cancel.dataset.action = 'video-dialog-cancel';
+  const ok = el('button', 'btn btn-primary', labels.videoDialogOk);
+  ok.type = 'button';
+  ok.dataset.action = 'video-dialog-ok';
+
+  let busy = false;
+  const onKeydown = (event: KeyboardEvent): void => {
+    if (event.key !== 'Escape' || busy) return;
+    event.preventDefault();
+    close();
+  };
+  const close = (): void => {
+    document.removeEventListener('keydown', onKeydown);
+    overlay.remove();
+  };
+  const submit = async (): Promise<void> => {
+    if (busy) return;
+    const link = input.value.trim();
+    if (!link) {
+      report(labels.videoInvalid, 'error');
+      input.focus();
+      return;
+    }
+    busy = true;
+    ok.disabled = true;
+    report(labels.videoFetching, 'pending');
+    try {
+      if (await onSubmit(link, report)) close();
+    } catch {
+      report(labels.videoUnavailable, 'error');
+    } finally {
+      busy = false;
+      ok.disabled = false;
+    }
+  };
+
+  cancel.addEventListener('click', close);
+  ok.addEventListener('click', () => void submit());
+  input.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    void submit();
+  });
+  buttons.append(cancel, ok);
+  card.append(heading, hint, input, status, buttons);
+  overlay.appendChild(card);
+  document.addEventListener('keydown', onKeydown);
+  document.body.appendChild(overlay);
+  input.focus();
+}
+
 /** 发布成功提示框：5 秒倒计时后跳转详情页，可取消（取消后展示完成链接面板） */
 function showSuccessDialog(labels: EditorLabels, href: string, onCancel: () => void): void {
   const overlay = el('div', 'fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4');
@@ -1224,14 +1262,39 @@ export async function initEditor(
 
   const titleBox = el('div', 'flex flex-col gap-1');
   titleBox.appendChild(el('label', 'text-xs text-slate-500', labels.titleLabel));
-  const titleInput = el('input', 'input w-full');
+  const titleRow = el('div', 'flex gap-2');
+  const titleInput = el('input', 'input flex-1');
   titleInput.placeholder = labels.titlePh;
   titleInput.setAttribute('data-field', 'title');
   titleInput.addEventListener('input', () => {
     state.title = titleInput.value;
     if (!isEdit) slugInput.placeholder = slugFallback();
   });
-  titleBox.appendChild(titleInput);
+  // 「从视频获取」：弹窗里填写视频链接，读取后填入空着的字段
+  const videoFetchBtn = el('button', 'btn whitespace-nowrap', labels.videoFetch);
+  videoFetchBtn.type = 'button';
+  videoFetchBtn.setAttribute('data-action', 'video-fetch');
+  // 读取结果提示：成功后短暂显示在标题下方
+  const videoStatus = el('p', 'hidden text-xs');
+  videoStatus.setAttribute('data-role', 'video-info-status');
+  videoStatus.setAttribute('role', 'status');
+  let videoStatusTimer = 0;
+  const showVideoStatus = (message: string, tone: VideoStatusTone): void => {
+    videoStatus.textContent = message;
+    videoStatus.className = `text-xs ${tone === 'error' ? 'text-rose-600' : tone === 'pending' ? 'text-slate-500' : 'text-emerald-600'}`;
+    window.clearTimeout(videoStatusTimer);
+    if (tone === 'ok') videoStatusTimer = window.setTimeout(() => videoStatus.classList.add('hidden'), 8000);
+  };
+  videoFetchBtn.addEventListener('click', () => {
+    openVideoLinkDialog(labels, async (link, report) => {
+      const filled = await applyVideoInfo(link, report);
+      if (!filled) return false;
+      showVideoStatus(filled.length ? `${labels.videoFilledPrefix}${filled.join(' / ')}` : labels.videoNothingToFill, 'ok');
+      return true;
+    });
+  });
+  titleRow.append(titleInput, videoFetchBtn);
+  titleBox.append(titleRow, videoStatus);
   form.appendChild(titleBox);
 
   // ---- 作者 / 邮箱（git 提交作者信息；作者默认登录用户） ----
@@ -1608,14 +1671,14 @@ export async function initEditor(
   }
   await fillRepoOptions();
 
-  /** 「读取信息」：向服务端换取视频信息，只填空着的字段，不覆盖已填写的内容 */
-  async function applyVideoInfo(
-    link: string,
-    report: (message: string, tone: VideoStatusTone) => void,
-  ): Promise<void> {
+  /**
+   * 「从视频获取」：向服务端换取视频信息，只填空着的字段，不覆盖已填写的内容。
+   * 成功时把视频的规范链接加入「视频站链接」，返回被填入的字段名；失败时显示原因并返回 null。
+   */
+  async function applyVideoInfo(link: string, report: VideoReport): Promise<string[] | null> {
     if (!link) {
       report(labels.videoInvalid, 'error');
-      return;
+      return null;
     }
     report(labels.videoFetching, 'pending');
     const result = await fetchVideoInfo(link);
@@ -1627,7 +1690,7 @@ export async function initEditor(
             ? labels.videoNotFound
             : labels.videoUnavailable;
       report(message, 'error');
-      return;
+      return null;
     }
 
     const info = result.info;
@@ -1678,7 +1741,14 @@ export async function initEditor(
       filled.push(labels.tagsLabel);
     }
 
-    report(filled.length ? `${labels.videoFilledPrefix}${filled.join(' / ')}` : labels.videoNothingToFill, 'ok');
+    // 视频的规范链接（去掉分享参数、短链换成 BV 号地址）加入「视频站链接」，已有则不重复
+    const canonical = canonicalVideoUrl(info);
+    if (canonical && !state.lists.videos.includes(canonical)) {
+      state.lists.videos.push(canonical);
+      buildListInputs();
+      filled.push(labels.videos);
+    }
+    return filled;
   }
 
   function buildListInputs(): void {
@@ -1690,9 +1760,8 @@ export async function initEditor(
       voicebanks: labels.voicebanks,
       songLanguages: labels.songLanguages,
     };
-    const videoFetch: VideoFetchHook = { run: applyVideoInfo };
     for (const kind of LIST_KINDS) {
-      listContainer.appendChild(renderListInput(kind, kindLabels[kind], labels, state, kind === 'videos' ? videoFetch : undefined));
+      listContainer.appendChild(renderListInput(kind, kindLabels[kind], labels, state));
     }
   }
 

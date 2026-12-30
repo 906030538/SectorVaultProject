@@ -9,7 +9,11 @@ import { getOauthBase } from './index/sources';
 
 export interface VideoInfo {
   platform: 'bilibili' | 'youtube';
+  /** B 站为 BV 号；YouTube 为视频 ID */
   id: string;
+  /** B 站视频的 BV 号与 AV 号；YouTube 为 null */
+  bvid: string | null;
+  aid: string | null;
   title: string;
   description: string;
   cover: string;
@@ -25,6 +29,13 @@ export interface VideoInfo {
 export type VideoInfoFailure = 'invalid_url' | 'not_found' | 'unavailable';
 
 export type VideoInfoResult = { ok: true; info: VideoInfo } | { ok: false; reason: VideoInfoFailure };
+
+/** 视频的规范链接：去掉分享参数，短链和 AV 号统一成 BV 号的网页地址 */
+export function canonicalVideoUrl(info: VideoInfo): string {
+  if (info.platform === 'youtube') return info.id ? `https://www.youtube.com/watch?v=${info.id}` : '';
+  const bvid = info.bvid || info.id;
+  return bvid ? `https://www.bilibili.com/video/${bvid}` : '';
+}
 
 /** 读取可能经过多次上游请求（含短链跳转），超时放宽到 20 秒 */
 const REQUEST_TIMEOUT_MS = 20000;
@@ -59,6 +70,8 @@ function normalize(data: Record<string, unknown>): VideoInfo {
   return {
     platform: data.platform === 'youtube' ? 'youtube' : 'bilibili',
     id: typeof data.id === 'string' ? data.id : '',
+    bvid: typeof data.bvid === 'string' ? data.bvid : null,
+    aid: typeof data.aid === 'string' ? data.aid : null,
     title: data.title as string,
     description: typeof data.description === 'string' ? data.description : '',
     cover: typeof data.cover === 'string' ? data.cover : '',

@@ -280,6 +280,7 @@ const zhHant: Record<MessageKey, string> = {
   'editor.summary': '發布簡介',
   'editor.commentSection': '關聯留言區',
   'editor.submittedAt': '投稿時間（可選，預設發布時刻）',
+  'editor.submittedAtShort': '投稿時間',
   'editor.publishedAt': '發布時間（可選，預設發布時刻）',
   'editor.attachmentsGithubHint': '當前平台不支援外部上傳，請跳轉平台頁面去上傳附件',
   'editor.attachmentsGithubSummaryHint': '當前平台不支援外部上傳，請在發布稿件後，前往平台頁面上傳附件',

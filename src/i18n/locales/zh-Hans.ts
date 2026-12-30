@@ -278,6 +278,7 @@ const zhHans = {
   'editor.summary': '发布简介',
   'editor.commentSection': '关联评论区',
   'editor.submittedAt': '投稿时间（可选，默认发布时刻）',
+  'editor.submittedAtShort': '投稿时间',
   'editor.publishedAt': '发布时间（可选，默认发布时刻）',
   'editor.attachmentsGithubHint': '当前平台不支持外部上传，请跳转平台页面去上传附件',
   'editor.attachmentsGithubSummaryHint': '当前平台不支持外部上传，请在发布稿件后，前往平台页面上传附件',

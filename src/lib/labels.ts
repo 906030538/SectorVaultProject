@@ -247,6 +247,7 @@ export function buildEditorLabels(locale: Locale): EditorLabels {
     summary: t(locale, 'editor.summary'),
     commentSection: t(locale, 'editor.commentSection'),
     submittedAt: t(locale, 'editor.submittedAt'),
+    submittedAtShort: t(locale, 'editor.submittedAtShort'),
     publishedAt: t(locale, 'editor.publishedAt'),
     attachmentChoose: t(locale, 'editor.attachmentChoose'),
     attachmentsGithubHint: t(locale, 'editor.attachmentsGithubHint'),

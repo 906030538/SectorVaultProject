@@ -281,6 +281,7 @@ const ja: Record<MessageKey, string> = {
   'editor.summary': 'リリース概要',
   'editor.commentSection': 'コメント欄',
   'editor.submittedAt': '投稿日時（任意、既定は公開時刻）',
+  'editor.submittedAtShort': '投稿日時',
   'editor.publishedAt': '公開日時（任意、既定は公開時刻）',
   'editor.attachmentsGithubHint': 'このプラットフォームは外部アップロードに対応していません。プラットフォームのページで添付ファイルをアップロードしてください',
   'editor.attachmentsGithubSummaryHint': 'このプラットフォームは外部アップロードに対応していません。公開後、プラットフォームのページで添付ファイルをアップロードしてください',

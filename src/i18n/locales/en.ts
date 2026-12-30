@@ -281,6 +281,7 @@ const en: Record<MessageKey, string> = {
   'editor.summary': 'Release summary',
   'editor.commentSection': 'Comment section',
   'editor.submittedAt': 'Submitted at (optional, defaults to publish time)',
+  'editor.submittedAtShort': 'Submitted at',
   'editor.publishedAt': 'Published at (optional, defaults to publish time)',
   'editor.attachmentsGithubHint': 'This platform does not support external uploads; please go to the platform page to upload attachments',
   'editor.attachmentsGithubSummaryHint': 'This platform does not support external uploads; after publishing, please upload attachments on the platform page',

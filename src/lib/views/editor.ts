@@ -83,6 +83,8 @@ export interface EditorLabels {
   summary: string;
   commentSection: string;
   submittedAt: string;
+  /** 提示语里用的简短叫法 */
+  submittedAtShort: string;
   publishedAt: string;
   existing: string;
   license: string;
@@ -1637,6 +1639,18 @@ export async function initEditor(
       titleInput.value = info.title;
       titleInput.dispatchEvent(new Event('input', { bubbles: true }));
       filled.push(labels.titleLabel);
+    }
+
+    // 视频的发布时间填入空着的投稿时间（按本地时区显示）。编辑已有稿件时投稿时间不可修改，不填。
+    // 输入框里已有的内容一律保留：以输入框当前显示的值为准，不只看尚未同步的状态
+    const videoPublished = info.publishedAt ? new Date(info.publishedAt) : null;
+    const submittedAtEmpty = !(submittedAtInput.value || state.submittedAt).trim();
+    if (videoPublished && !isEdit && submittedAtEmpty && !Number.isNaN(videoPublished.getTime())) {
+      const published = toLocalInputValue(videoPublished.toISOString());
+      state.submittedAt = published;
+      submittedAtInput.value = published;
+      submittedAtInput.dispatchEvent(new Event('input', { bubbles: true }));
+      filled.push(labels.submittedAtShort);
     }
 
     // 视频简介填入正文与发布简介；触发 input 事件让草稿自动保存

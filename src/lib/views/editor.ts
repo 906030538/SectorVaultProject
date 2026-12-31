@@ -20,6 +20,7 @@ import {
   type UploadScheme,
 } from '@/lib/editor/files';
 import {
+  isCoverUrl,
   publishSubmission,
   updateSubmission,
   type EditContext,
@@ -62,6 +63,14 @@ export interface EditorLabels {
   coverChoose: string;
   coverReplace: string;
   coverRemove: string;
+  /** 封面的「使用外链」按钮与弹窗 */
+  coverExternal: string;
+  coverExternalTitle: string;
+  coverExternalHint: string;
+  coverExternalPh: string;
+  coverUrlInvalid: string;
+  coverLoading: string;
+  coverLoadFailed: string;
   body: string;
   write: string;
   preview: string;
@@ -177,6 +186,8 @@ interface EditorState {
   publishedAt: string;
   cover: File | null;
   coverName: string;
+  /** 外部图片地址作为封面（与 cover 文件二选一）；空串表示未设置 */
+  coverUrl: string;
   coverRemoved: boolean;
   files: EditorFile[];
   attachments: File[];
@@ -633,43 +644,55 @@ function renderAttachmentControl(
   return { box, refresh: render };
 }
 
-function renderCoverControl(labels: EditorLabels, state: EditorState, editable: boolean): HTMLElement {
+/** 封面控件返回值：el 为整个区块，refresh 按当前状态刷新提示、预览与移除按钮 */
+interface CoverControl {
+  el: HTMLElement;
+  refresh: () => void;
+}
+
+/**
+ * 封面：上传图片文件，或用「使用外链」填写图片地址（两者只取其一）。
+ * 外链封面不上传到仓库，列表与详情页直接从该地址加载；预览与显示都不发送本站地址
+ * （no-referrer）：既不会触发外站的防盗链拦截，也不向图片服务器透露访问来源。
+ */
+function renderCoverControl(labels: EditorLabels, state: EditorState, editable: boolean): CoverControl {
   const { box, content } = section(labels.cover);
-  const info = el('p', 'text-sm text-slate-500');
+  const info = el('p', 'break-all text-sm text-slate-500');
+  info.setAttribute('data-role', 'cover-info');
 
   const input = el('input');
   input.type = 'file';
   input.accept = 'image/*';
   input.setAttribute('data-field', 'cover');
 
-  // 已选封面预览（本地 object URL；取消选择或移除时回收）。
+  // 已选封面预览（本地文件用 object URL，外链直接用图片地址；更换或移除时回收 object URL）。
   // self-start 抵消父级 flex 列的 stretch 拉伸，保持原图比例：高最多 192px、宽最多容器宽
   const preview = el('img', 'mt-2 h-auto max-h-48 w-auto max-w-full self-start rounded-lg border border-slate-200 dark:border-slate-700');
   preview.alt = '';
+  // 外链封面的预览同样不发送本站地址
+  preview.setAttribute('referrerpolicy', 'no-referrer');
   preview.setAttribute('data-role', 'cover-preview');
+  preview.hidden = true;
   let previewUrl = '';
-  const setPreview = (file: File | null): void => {
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    previewUrl = file ? URL.createObjectURL(file) : '';
-    if (file) {
-      preview.src = previewUrl;
+  const showPreview = (src: string): void => {
+    if (src) {
+      preview.src = src;
       preview.hidden = false;
     } else {
       preview.removeAttribute('src');
       preview.hidden = true;
     }
   };
-  preview.hidden = true;
-
-  input.addEventListener('change', () => {
-    const file = input.files?.[0];
-    if (!file) return;
-    state.cover = file;
-    state.coverName = file.name;
-    state.coverRemoved = false;
-    setPreview(file);
-    refresh();
-  });
+  const showFilePreview = (file: File | null): void => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = file ? URL.createObjectURL(file) : '';
+    showPreview(previewUrl);
+  };
+  const showLinkPreview = (url: string): void => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    previewUrl = '';
+    showPreview(url);
+  };
 
   const removeBtn = el('button', 'btn hidden', labels.coverRemove);
   removeBtn.type = 'button';
@@ -677,20 +700,151 @@ function renderCoverControl(labels: EditorLabels, state: EditorState, editable: 
   removeBtn.addEventListener('click', () => {
     state.cover = null;
     state.coverName = '';
+    state.coverUrl = '';
     state.coverRemoved = editable;
     input.value = '';
-    setPreview(null);
+    showFilePreview(null);
     refresh();
+    // 通知表单：草稿自动保存监听的是表单内的输入事件
+    input.dispatchEvent(new Event('input', { bubbles: true }));
   });
 
   const refresh = (): void => {
-    info.textContent = state.coverName || labels.coverChoose;
-    removeBtn.classList.toggle('hidden', !state.coverName || !editable);
+    if (state.cover) showFilePreview(state.cover);
+    else if (state.coverUrl) showLinkPreview(state.coverUrl);
+    else showFilePreview(null);
+    info.textContent = state.coverName || state.coverUrl || labels.coverChoose;
+    // 只要设了封面（文件或外链）就可以移除，新建与编辑两种模式一致
+    removeBtn.classList.toggle('hidden', !(state.coverName || state.coverUrl));
   };
 
+  input.addEventListener('change', () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    state.cover = file;
+    state.coverName = file.name;
+    // 选了文件就不再保留外链封面
+    state.coverUrl = '';
+    state.coverRemoved = false;
+    refresh();
+  });
+
+  // 「使用外链」：弹窗里填写图片地址，确认后显示预览
+  const linkBtn = el('button', 'btn', labels.coverExternal);
+  linkBtn.type = 'button';
+  linkBtn.setAttribute('data-action', 'cover-external');
+  linkBtn.addEventListener('click', () => {
+    openCoverLinkDialog(labels, (url) => {
+      // 设了外链封面就不再保留已选的文件
+      state.cover = null;
+      state.coverName = '';
+      input.value = '';
+      state.coverUrl = url;
+      state.coverRemoved = false;
+      refresh();
+      // 通知表单：草稿自动保存监听的是表单内的输入事件
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  });
+
+  const row = el('div', 'flex flex-wrap items-center gap-2');
+  row.append(input, linkBtn);
   refresh();
-  content.append(info, input, removeBtn, preview);
-  return box;
+  content.append(info, row, removeBtn, preview);
+  return { el: box, refresh };
+}
+
+/**
+ * 「使用外链」的图片地址输入框：确认前先试着加载图片，加载成功才交给 onConfirm 并关闭，
+ * 失败时在框内提示。回车确认，Esc 关闭。
+ */
+function openCoverLinkDialog(labels: EditorLabels, onConfirm: (url: string) => void): void {
+  const overlay = el('div', 'fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4');
+  overlay.dataset.role = 'cover-dialog';
+  const card = el('div', 'card w-full max-w-lg p-6');
+  card.setAttribute('role', 'dialog');
+  card.setAttribute('aria-modal', 'true');
+  card.setAttribute('aria-labelledby', 'svp-cover-dialog-title');
+  const heading = el('h2', 'text-lg font-semibold', labels.coverExternalTitle);
+  heading.id = 'svp-cover-dialog-title';
+  const hint = el('p', 'mt-1 text-sm text-slate-500 dark:text-slate-400', labels.coverExternalHint);
+  const input = el('input', 'input mt-3 w-full');
+  input.placeholder = labels.coverExternalPh;
+  input.setAttribute('data-field', 'cover-url');
+  input.setAttribute('aria-label', labels.coverExternalTitle);
+  const status = el('p', 'hidden mt-2 text-xs');
+  status.setAttribute('role', 'status');
+  status.dataset.role = 'cover-dialog-status';
+  const report = (message: string, tone: 'pending' | 'error'): void => {
+    status.textContent = message;
+    status.className = `mt-2 text-xs ${tone === 'error' ? 'text-rose-600' : 'text-slate-500'}`;
+  };
+  const buttons = el('div', 'mt-4 flex justify-end gap-2');
+  const cancel = el('button', 'btn', labels.cancel);
+  cancel.type = 'button';
+  cancel.dataset.action = 'cover-dialog-cancel';
+  const ok = el('button', 'btn btn-primary', labels.coverExternal);
+  ok.type = 'button';
+  ok.dataset.action = 'cover-dialog-ok';
+
+  let busy = false;
+  const onKeydown = (event: KeyboardEvent): void => {
+    if (event.key !== 'Escape' || busy) return;
+    event.preventDefault();
+    close();
+  };
+  const close = (): void => {
+    document.removeEventListener('keydown', onKeydown);
+    overlay.remove();
+  };
+  const submit = (): void => {
+    if (busy) return;
+    const value = input.value.trim();
+    if (!/^https?:\/\//i.test(value)) {
+      report(labels.coverUrlInvalid, 'error');
+      input.focus();
+      return;
+    }
+    // 站点以 https 提供，http 图片会被浏览器当作不安全内容拦截：统一按 https 加载
+    const url = value.replace(/^http:\/\//i, 'https://');
+    busy = true;
+    ok.disabled = true;
+    report(labels.coverLoading, 'pending');
+    const image = new Image();
+    image.referrerPolicy = 'no-referrer';
+    let timer = 0;
+    const finish = (loaded: boolean): void => {
+      window.clearTimeout(timer);
+      image.onload = null;
+      image.onerror = null;
+      busy = false;
+      ok.disabled = false;
+      if (!loaded) {
+        report(labels.coverLoadFailed, 'error');
+        return;
+      }
+      onConfirm(url);
+      close();
+    };
+    timer = window.setTimeout(() => finish(false), 15000);
+    image.onload = () => finish(true);
+    image.onerror = () => finish(false);
+    image.src = url;
+  };
+
+  cancel.addEventListener('click', close);
+  ok.addEventListener('click', submit);
+  input.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    submit();
+  });
+  buttons.append(cancel, ok);
+  card.append(heading, hint, input, status, buttons);
+  overlay.appendChild(card);
+  document.addEventListener('keydown', onKeydown);
+  document.body.appendChild(overlay);
+  input.focus();
 }
 
 const STEP_LABEL_KEYS: Record<StepId, keyof EditorLabels> = {
@@ -781,6 +935,8 @@ interface DraftSnapshot {
   createIssue: boolean;
   submittedAt: string;
   publishedAt: string;
+  /** 外链封面地址（本地文件无法写进草稿，不保存） */
+  coverUrl: string;
 }
 
 function readDraft(): DraftSnapshot | null {
@@ -813,6 +969,7 @@ function readDraft(): DraftSnapshot | null {
       createIssue: d.createIssue !== false,
       submittedAt: d.submittedAt ?? '',
       publishedAt: d.publishedAt ?? '',
+      coverUrl: typeof d.coverUrl === 'string' && isCoverUrl(d.coverUrl) ? d.coverUrl : '',
     };
   } catch {
     return null;
@@ -999,6 +1156,7 @@ function buildDraft(state: EditorState): SubmissionDraft {
     submittedAt: inputValueToIso(state.submittedAt),
     publishedAt: inputValueToIso(state.publishedAt),
     cover: state.cover,
+    coverUrl: state.coverUrl || undefined,
     files: state.files,
     attachments: state.attachments,
   };
@@ -1014,6 +1172,7 @@ function validate(state: EditorState, labels: EditorLabels, mode: 'new' | 'edit'
     else if (!SLUG_PATTERN.test(state.slug)) errors.push(labels.errSlugPattern);
   }
   if (state.cover && !state.cover.type.startsWith('image/')) errors.push(labels.errCoverType);
+  if (state.coverUrl && !isCoverUrl(state.coverUrl)) errors.push(labels.coverUrlInvalid);
   for (const file of state.files) {
     if (!file.existing && file.scheme === 'encrypt' && !file.password) errors.push(labels.errPassword);
   }
@@ -1070,6 +1229,7 @@ export async function initEditor(
     publishedAt: '',
     cover: null,
     coverName: '',
+    coverUrl: '',
     coverRemoved: false,
     files: [],
     attachments: [],
@@ -1386,7 +1546,7 @@ export async function initEditor(
 
   // 封面控件两种类型均显示（专栏也可配图）
   const coverControl = renderCoverControl(labels, state, isEdit);
-  form.appendChild(coverControl);
+  form.appendChild(coverControl.el);
 
   const fileControl = renderFileControl(labels, state);
   projectOnly.push(fileControl);
@@ -1581,8 +1741,13 @@ export async function initEditor(
       }
       syncLicenseTextarea();
       issueAttr = content.parsed.attrs.issue ?? '';
-      state.coverName = content.parsed.attrs.cover ?? '';
-      oldCoverAttr = content.parsed.attrs.cover || undefined;
+      // 封面可能是仓库里的文件名，也可能是外部图片地址
+      const coverAttr = content.parsed.attrs.cover;
+      state.coverName = isCoverUrl(coverAttr) ? '' : (coverAttr ?? '');
+      state.coverUrl = isCoverUrl(coverAttr) ? coverAttr : '';
+      oldCoverAttr = coverAttr || undefined;
+      // 显示现有封面：外链封面带预览，仓库里的文件只显示文件名
+      coverControl.refresh();
       oldFiles = content.parsed.files;
       const videosAttr = content.parsed.attrs.videos;
       if (videosAttr) state.lists.videos = parseAttrList(videosAttr);
@@ -1618,11 +1783,8 @@ export async function initEditor(
       }
       const fileRows = form.querySelector<HTMLElement>('[data-role="file-rows"]');
       if (fileRows) renderFileRows(labels, state, fileRows);
-      // 封面控件刷新
-      const coverInfo = coverControl.querySelector('p');
-      if (coverInfo && state.coverName) coverInfo.textContent = state.coverName;
-      const removeCover = coverControl.querySelector<HTMLButtonElement>('[data-action="remove-cover"]');
-      if (removeCover && state.coverName) removeCover.classList.remove('hidden');
+      // 封面控件刷新（外链封面可以恢复出预览；本地文件选择无法跨页面保存）
+      coverControl.refresh();
     } catch {
       form.appendChild(el('p', 'text-sm text-rose-600', labels.errLoad));
       submitBtn.disabled = true;
@@ -1780,6 +1942,7 @@ export async function initEditor(
     state.body = draft.body;
     state.submittedAt = draft.submittedAt;
     state.publishedAt = draft.publishedAt;
+    state.coverUrl = draft.coverUrl;
     state.tags = [...draft.tags];
     for (const kind of LIST_KINDS) state.lists[kind] = [...draft.lists[kind]];
     return draft;
@@ -1804,6 +1967,8 @@ export async function initEditor(
     refreshTags();
     slugInput.placeholder = slugFallback();
     pendingRepoChoice = `${draft.user}/${draft.repo}`;
+    // 外链封面写在草稿里，可以恢复出预览（本地文件选择无法跨页面保存）
+    coverControl.refresh();
   }
 
   function collectDraft(): DraftSnapshot {
@@ -1826,6 +1991,7 @@ export async function initEditor(
       createIssue: state.createIssue,
       submittedAt: state.submittedAt,
       publishedAt: state.publishedAt,
+      coverUrl: state.coverUrl,
     };
   }
 

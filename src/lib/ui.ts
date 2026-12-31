@@ -118,11 +118,12 @@ export async function applyCover(entry: SubmissionEntry, coverLink: HTMLElement,
     src = rawFileUrl(entry.platform, entry.owner, entry.repo, `${POSTS_DIR}/${entry.slug}/${entry.cover}`);
   }
   const img = document.createElement('img');
-  // gitee raw 有 Referer 防盗链（跨站引用一律 403）：先设策略再赋 src，确保首次请求即不发送 Referer
-  img.referrerPolicy = 'no-referrer';
+  // gitee raw 有 Referer 防盗链（跨站引用一律 403），外站图片同理：不向图片服务器发送本站地址。
+  // 用 setAttribute 而不是属性赋值：构建期的模拟 DOM 不会把属性赋值反映到标签上，序列化后会丢失
+  img.setAttribute('referrerpolicy', 'no-referrer');
   img.src = src;
   img.alt = entry.title;
-  img.loading = 'lazy';
+  img.setAttribute('loading', 'lazy');
   img.className = 'aspect-video w-full rounded-lg object-cover';
   // 封面成功加载后移除 ♪ 占位；加载失败则移除图片保留占位
   img.addEventListener('error', () => {
@@ -213,10 +214,11 @@ export function renderCard(
     // SSG 构建期：封面地址已预解析，同步直出（序列化时无异步竞争）
     if (opts.coverUrl) {
       const img = document.createElement('img');
-      img.referrerPolicy = 'no-referrer';
+      // 外部图片（含外链封面）不发送本站地址；用 setAttribute 保证序列化后的页面里保留该属性
+      img.setAttribute('referrerpolicy', 'no-referrer');
       img.src = opts.coverUrl;
       img.alt = entry.title;
-      img.loading = 'lazy';
+      img.setAttribute('loading', 'lazy');
       img.className = 'aspect-video w-full rounded-lg object-cover';
       coverLink.appendChild(img);
     } else {

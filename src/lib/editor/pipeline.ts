@@ -53,9 +53,21 @@ export interface SubmissionDraft {
   /** 发布时间（ISO）：编辑器指定；新建缺省为发布点击时刻 */
   publishedAt?: string;
   cover: File | null;
+  /** 外部图片地址作为封面（与 cover 文件二选一）：不上传到仓库，列表与详情页直接从该地址加载 */
+  coverUrl?: string;
   /** 编辑模式下含 existing 行（file 为 null） */
   files: EditorFile[];
   attachments: File[];
+}
+
+/** 写进稿件信息（README 与索引条目）的封面：外部图片地址优先，其次是上传文件的文件名 */
+export function draftCoverRef(draft: Pick<SubmissionDraft, 'cover' | 'coverUrl'>): string | undefined {
+  return draft.coverUrl || draft.cover?.name || undefined;
+}
+
+/** 封面值是否为外部图片地址（完整 URL）；否则是稿件目录里的文件名 */
+export function isCoverUrl(cover: string | null | undefined): boolean {
+  return !!cover && /^https?:\/\//i.test(cover);
 }
 
 /** 编辑模式的原始稿件上下文 */
@@ -691,7 +703,7 @@ export async function publishSubmission(
 
   // 稿件条目（含投稿/发布时间与 issue/release id）：本地索引与索引 PR 共用；
   // 断点续传时复用首次结果，重试时 ids 取最新进度补全
-  const entry = progress.entry ?? buildIndexEntry(draft, draft.submittedAt ?? now, draft.cover?.name, draft.publishedAt ?? now);
+  const entry = progress.entry ?? buildIndexEntry(draft, draft.submittedAt ?? now, draftCoverRef(draft), draft.publishedAt ?? now);
   progress.entry = entry;
 
   await resumeStep('files', progress.filesDone === true, async () => {
@@ -716,7 +728,7 @@ export async function publishSubmission(
       content: buildReadmeText(
         draft,
         issue,
-        draft.cover?.name,
+        draftCoverRef(draft),
         { submittedAt: entry.submittedAt, publishedAt: entry.publishedAt },
         releaseId || undefined,
       ),
@@ -799,13 +811,17 @@ export async function updateSubmission(
   // 惰性加载适配器
   let adapterPromise: ReturnType<typeof getAdapterAsync> | null = null;
   const adapter = async () => (adapterPromise ??= getAdapterAsync(draft.platform));
-  const coverChanged = ctx.coverRemoved || draft.cover !== null;
-  const currentCover = draft.cover ? draft.cover.name : ctx.coverRemoved ? undefined : ctx.oldCover;
+  // 封面变更：上传了新文件、改设了外部地址（与原有地址不同）或移除了封面
+  const oldCoverIsFile = !!ctx.oldCover && !isCoverUrl(ctx.oldCover);
+  const newCoverUrl = draft.cover ? undefined : draft.coverUrl || undefined;
+  const coverChanged = ctx.coverRemoved || draft.cover !== null || newCoverUrl !== (isCoverUrl(ctx.oldCover) ? ctx.oldCover : undefined);
+  const currentCover = draft.cover ? draft.cover.name : newCoverUrl ?? (ctx.coverRemoved ? undefined : ctx.oldCover);
 
   await runStep('cover', onStep, async () => {
     if (!coverChanged) return;
     const changes: FileChange[] = [];
-    if (ctx.oldCover) changes.push({ path: `${POSTS_DIR}/${slug}/${ctx.oldCover}`, content: '', delete: true });
+    // 只有旧封面是仓库里的文件时才需要删除；外部地址不占仓库空间
+    if (oldCoverIsFile) changes.push({ path: `${POSTS_DIR}/${slug}/${ctx.oldCover}`, content: '', delete: true });
     if (draft.cover) {
       changes.push(await fileChange(`${POSTS_DIR}/${slug}/${draft.cover.name}`, draft.cover, 'raw'));
     }
